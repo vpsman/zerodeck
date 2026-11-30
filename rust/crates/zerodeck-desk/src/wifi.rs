@@ -221,13 +221,16 @@ impl Wifi {
         if n.security == Security::Sae && password.is_empty() {
             return Err(io::Error::other("Enter a passphrase"));
         }
-        // WPA3 needs SAE in both wpa_supplicant and the radio firmware.
-        // Without it, mixed networks join as WPA2.
+        // WPA3 needs SAE in both wpa_supplicant and the driver. Without it,
+        // mixed networks join as WPA2. Drivers whose firmware handles the
+        // association (brcmfmac) report SAE in their driver flags, not in
+        // the key management capability.
         let sae = matches!(n.security, Security::Sae | Security::Mixed)
-            && self
+            && (self
                 .cmd("GET_CAPABILITY key_mgmt")?
                 .split_whitespace()
-                .any(|m| m == "SAE");
+                .any(|m| m == "SAE")
+                || self.cmd("DRIVER_FLAGS")?.lines().any(|f| f == "SAE"));
         let security = match n.security {
             Security::Sae if !sae => {
                 return Err(io::Error::other("WPA3-only networks are not supported"));
@@ -295,7 +298,8 @@ fn personal_network_transaction_and_events() {
                 "LIST_NETWORKS",
                 "network id / ssid / bssid / flags\n4\tHome\tany\t[DISABLED]",
             ),
-            ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK SAE"),
+            ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
+            ("DRIVER_FLAGS", "0000000000000040:\nAP\nSAE"),
             ("ADD_NETWORK", "9"),
             ("SET_NETWORK 9 ssid P\"Field\"", "OK"),
             ("SET_NETWORK 9 key_mgmt SAE", "OK"),
@@ -312,6 +316,7 @@ fn personal_network_transaction_and_events() {
             ("SET_NETWORK 12 ssid P\"Field\"", "FAIL"),
             ("REMOVE_NETWORK 12", "OK"),
             ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
+            ("DRIVER_FLAGS", "0000000000000001:\nAP"),
             ("ADD_NETWORK", "13"),
             ("SET_NETWORK 13 ssid P\"Mixed\"", "OK"),
             ("SET_NETWORK 13 key_mgmt WPA-PSK", "OK"),
@@ -319,6 +324,7 @@ fn personal_network_transaction_and_events() {
             ("SELECT_NETWORK 13", "OK"),
             ("SAVE_CONFIG", "OK"),
             ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
+            ("DRIVER_FLAGS", "0000000000000001:\nAP"),
         ];
         let mut events = None;
         for (expected, reply) in commands {
