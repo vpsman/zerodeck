@@ -281,6 +281,17 @@ impl<D: DrawTarget<Color = Rgb565, Error = Infallible> + GetPixel<Color = Rgb565
         self.text(8, 3, &fit(s, 304, false), self.1.muted, false);
     }
     pub fn dialog(&mut self, title: &str, subtitle: &str, input: Option<&str>, action: &str) {
+        self.dialog_hint(title, subtitle, input, None, action)
+    }
+    /// A dialog with an extra key hint after "Esc  Cancel".
+    pub fn dialog_hint(
+        &mut self,
+        title: &str,
+        subtitle: &str,
+        input: Option<&str>,
+        hint: Option<&str>,
+        action: &str,
+    ) {
         let top = if input.is_some() { 17 } else { 32 };
         let bottom = 170 - top;
         self.panel(14, top, 292, (bottom - top) as u32, false);
@@ -309,6 +320,10 @@ impl<D: DrawTarget<Color = Rgb565, Error = Infallible> + GetPixel<Color = Rgb565
             self.box_at(35 + body_width(tail), top + 67, 2, 13, 0, self.1.accent);
         }
         self.text(28, bottom - 30, "Esc  Cancel", self.1.muted, false);
+        if let Some(hint) = hint {
+            let x = 28 + body_width("Esc  Cancel") + 14;
+            self.text(x, bottom - 30, hint, self.1.muted, false);
+        }
         let width = body_width(action) as u32 + 16;
         self.box_at(292 - width as i32, bottom - 36, width, 26, 5, self.1.accent);
         self.text(300 - width as i32, bottom - 30, action, self.1.paper, false);

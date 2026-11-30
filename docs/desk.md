@@ -14,7 +14,7 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 |---|---|
 | Launcher | `G` Moonlight, `D` CodeDeck, `T` Terminal, `W` Wi-Fi, `S` Settings, `M` Monitor, `B` Files (browse), `P` Power; arrows and Enter |
 | Terminal | Esc goes to the shell; Esc twice within 450 ms returns to the launcher and keeps the session. Shift+PgUp/PgDn scroll back. |
-| Wi-Fi | `R` scans, Up/Down select, Enter joins (asks for a passphrase on secured networks) or reconnects, Backspace or Delete, then Enter, forgets a saved network |
+| Wi-Fi | `R` scans, Up/Down select, Enter joins (asks for a passphrase on secured networks; Tab shows or hides it) or reconnects, Backspace or Delete, then Enter, forgets a saved network |
 | Settings | Bluetooth, Audio output, Volume, Brightness, Microphone and VPN appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate and About. |
 | Settings controls | F/Z/X/C work as menu arrows. Use Up/Down to select, Left/Right to adjust a value and Enter to open a page or editor. Esc returns to the row you opened. |
 | Monitor | CPU per core, RAM, SoC temperature, battery, uptime, largest processes |
@@ -45,7 +45,7 @@ The standalone client accepts the same options for one session, for example
 | `--swap-alt-meta` | Exchange Alt and Meta on the host. Default off. |
 | `--stats` | Show received and decoded fps, frame drops per interval, received video Mbps, decode latency and available RTT on the LCD and in the stream log. The log also records RTT deviation, host processing, queue depth, assembly-to-decoder time, LCD copy and HDMI presentation timing. Default off. |
 
-Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI” and the host name. Optional stats update once a second. The LCD follows the desk dim and blank timers. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
+Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI” and the host name. Optional stats update once a second. The LCD follows the desk dim and blank timers. While video goes to an HDMI monitor, the idle auto-lock and sleep timers wait, so the stream, Wi-Fi and the VPN stay up; Ctrl+Alt+L and Fn+Space still lock and sleep at once. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
 
 Under **Settings → Security → Disk passphrase**, enter the current passphrase, then type the
 new passphrase twice. Use at least eight printable ASCII characters. Spaces count.

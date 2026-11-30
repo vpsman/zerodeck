@@ -221,6 +221,23 @@ impl Wifi {
         if n.security == Security::Sae && password.is_empty() {
             return Err(io::Error::other("Enter a passphrase"));
         }
+        // WPA3 needs SAE in both wpa_supplicant and the driver. Without it,
+        // mixed networks join as WPA2. Drivers whose firmware handles the
+        // association (brcmfmac) report SAE in their driver flags, not in
+        // the key management capability.
+        let sae = matches!(n.security, Security::Sae | Security::Mixed)
+            && (self
+                .cmd("GET_CAPABILITY key_mgmt")?
+                .split_whitespace()
+                .any(|m| m == "SAE")
+                || self.cmd("DRIVER_FLAGS")?.lines().any(|f| f == "SAE"));
+        let security = match n.security {
+            Security::Sae if !sae => {
+                return Err(io::Error::other("WPA3-only networks are not supported"));
+            }
+            Security::Mixed if !sae => Security::Psk,
+            s => s,
+        };
         let id = self
             .cmd("ADD_NETWORK")?
             .parse::<u32>()
@@ -228,26 +245,22 @@ impl Wifi {
         let set = |key: &str, value: &str| self.cmd(&format!("SET_NETWORK {id} {key} {value}"));
         let setup = (|| {
             set("ssid", &format!("P\"{}\"", n.ssid))?;
-            let mode = match n.security {
+            let mode = match security {
                 Security::Open => "NONE",
                 Security::Sae => "SAE",
                 Security::Mixed => "WPA-PSK SAE",
                 _ => "WPA-PSK",
             };
             set("key_mgmt", mode)?;
-            if matches!(n.security, Security::Sae | Security::Mixed) {
+            if matches!(security, Security::Sae | Security::Mixed) {
                 set(
                     "ieee80211w",
-                    if n.security == Security::Sae {
-                        "2"
-                    } else {
-                        "1"
-                    },
+                    if security == Security::Sae { "2" } else { "1" },
                 )?;
             }
-            if n.security != Security::Open {
+            if security != Security::Open {
                 set(
-                    if n.security == Security::Sae {
+                    if security == Security::Sae {
                         "sae_password"
                     } else {
                         "psk"
@@ -285,6 +298,8 @@ fn personal_network_transaction_and_events() {
                 "LIST_NETWORKS",
                 "network id / ssid / bssid / flags\n4\tHome\tany\t[DISABLED]",
             ),
+            ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
+            ("DRIVER_FLAGS", "0000000000000040:\nAP\nSAE"),
             ("ADD_NETWORK", "9"),
             ("SET_NETWORK 9 ssid P\"Field\"", "OK"),
             ("SET_NETWORK 9 key_mgmt SAE", "OK"),
@@ -296,9 +311,20 @@ fn personal_network_transaction_and_events() {
             ("SAVE_CONFIG", "OK"),
             ("REMOVE_NETWORK 4", "OK"),
             ("SAVE_CONFIG", "OK"),
+            ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK SAE"),
             ("ADD_NETWORK", "12"),
             ("SET_NETWORK 12 ssid P\"Field\"", "FAIL"),
             ("REMOVE_NETWORK 12", "OK"),
+            ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
+            ("DRIVER_FLAGS", "0000000000000001:\nAP"),
+            ("ADD_NETWORK", "13"),
+            ("SET_NETWORK 13 ssid P\"Mixed\"", "OK"),
+            ("SET_NETWORK 13 key_mgmt WPA-PSK", "OK"),
+            ("SET_NETWORK 13 psk \"example pass\"", "OK"),
+            ("SELECT_NETWORK 13", "OK"),
+            ("SAVE_CONFIG", "OK"),
+            ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
+            ("DRIVER_FLAGS", "0000000000000001:\nAP"),
         ];
         let mut events = None;
         for (expected, reply) in commands {
@@ -327,6 +353,14 @@ fn personal_network_transaction_and_events() {
     wifi.join(&rows[0], "example pass").unwrap();
     wifi.join(&rows[1], "").unwrap();
     wifi.forget(rows[1].saved.unwrap()).unwrap();
+    assert!(wifi.join(&rows[0], "example pass").is_err());
+    let mixed = Network {
+        ssid: "Mixed".into(),
+        security: Security::Mixed,
+        signal: None,
+        saved: None,
+    };
+    wifi.join(&mixed, "example pass").unwrap();
     assert!(wifi.join(&rows[0], "example pass").is_err());
     worker.join().unwrap();
     fs::remove_file(path).unwrap();

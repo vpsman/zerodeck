@@ -3,18 +3,30 @@
 The GL852G hub and its onboard Ethernet adapter sit behind the CM0's DWC2
 controller in Host mode. With a cable linked and the adapter awake, DWC2
 delivers about 8,000 interrupts per second even on an idle desk. The
-Ethernet adapter uses the r8152 driver. Allowing USB runtime suspend on
-this device lets the hub suspend between packets. The driver resumes for
-traffic and monitors link changes. A new inbound SSH connection worked
-after the adapter entered runtime suspend.
+Ethernet adapter uses the r8152 driver. With no cable linked, the adapter
+runtime-suspends, the hub suspends too, and the interrupts stop. Plugging
+in a cable wakes the adapter by itself: the link and its DHCP address come
+back as quickly as with the adapter awake.
 
-The udev rule matches the Ethernet adapter's USB ID and sets its idle
-delay to 200 ms. The hub and root hub already select automatic power
+With a cable linked, the adapter stays awake. Suspending between packets
+saves the same power, but the adapter sometimes needed a USB reset to
+resume, and after one reset the link stayed down until it was
+re-enumerated.
+
+The udev rule matches the Ethernet adapter's USB ID, sets its idle delay
+to 200 ms and allows runtime suspend. `zerodeck-net` switches the policy
+to `on` while the cable is linked and back to `auto` when it is
+unplugged. The hub and root hub already select automatic power
 management. Each attached keyboard, headset and other peripheral keeps
 its own driver's policy.
 A busy network or another active USB device can keep the controller awake.
 
 ## Battery measurements
+
+These numbers come from the earlier policy, which also suspended the
+adapter with a cable linked. They show what suspending the adapter saves.
+That saving now applies while no cable is linked; that state has not
+been measured separately.
 
 The board ran on battery with the USB switch at Host, Ethernet linked,
 HDMI disconnected and the scanner closed. The home screen used brightness

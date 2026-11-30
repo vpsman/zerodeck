@@ -12,6 +12,10 @@ use std::{
 };
 use ui::device::Settings;
 
+/// Whether decoded video is going to an HDMI monitor right now. Someone is
+/// watching it, so the stream's idle lock and sleep timers hold off.
+pub static ON_HDMI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn fit(w: u32, h: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
     let (rw, rh) = if w * dh > h * dw {
         (dw, (dw * h / w).max(1))
@@ -128,6 +132,11 @@ impl Drop for Panel {
     }
 }
 
+impl Drop for Capture {
+    fn drop(&mut self) {
+        ON_HDMI.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 struct Capture {
     overlay: Option<Overlay>,
     held: Option<usize>,
@@ -184,6 +193,7 @@ impl Capture {
     }
     fn release_overlay(&mut self, f: &File) -> io::Result<()> {
         self.overlay = None;
+        ON_HDMI.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(i) = self.held.take() {
             queue(f, CAPTURE, i, 0, 0)?;
         }
@@ -226,6 +236,7 @@ impl Capture {
                                 .bytes()
                                 .copy_from_slice(crate::panel::hdmi_screen(host).data());
                         }
+                        ON_HDMI.store(overlay.is_some(), std::sync::atomic::Ordering::Relaxed);
                         self.overlay = overlay;
                     }
                     Err(e) => eprintln!("HDMI: {e}"),
