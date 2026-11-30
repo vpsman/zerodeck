@@ -4,6 +4,10 @@
 //! settings from /data/zerodeck/network. Wi-Fi (S41wifi) and the USB gadget
 //! link (S05usb-gadget) are left alone.
 //!
+//! The onboard SR9900A sleeps only while its cable is out: it wakes itself
+//! when a cable is plugged in, but waking for every packet with a link up
+//! can fail and drop the link until it is re-enumerated.
+//!
 //! Settings, first match wins: `/data/zerodeck/network/IFNAME`, then
 //! `/data/zerodeck/network/ethernet`. Keys:
 //!
@@ -22,6 +26,8 @@ use std::time::Duration;
 
 const CONFIG_DIR: &str = "/data/zerodeck/network";
 const SKIP: &[&str] = &["lo", "usb0"];
+/// USB ID of the board's SR9900A, whose wake on link change is tested.
+const ONBOARD: (&str, &str) = ("0fe6", "9900");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
@@ -88,6 +94,22 @@ fn wired(ifname: &str) -> bool {
 
 fn carrier(ifname: &str) -> bool {
     read(format!("/sys/class/net/{ifname}/carrier")).as_deref() == Some("1")
+}
+
+/// Let the onboard adapter runtime-suspend only while it has no link.
+fn power_policy(ifname: &str, linked: bool) {
+    // The interface's device is the USB interface; its parent is the device.
+    let usb = Path::new("/sys/class/net").join(ifname).join("device/..");
+    if (read(usb.join("idVendor")), read(usb.join("idProduct")))
+        != (Some(ONBOARD.0.into()), Some(ONBOARD.1.into()))
+    {
+        return;
+    }
+    let want = if linked { "on" } else { "auto" };
+    let control = usb.join("power/control");
+    if read(&control).as_deref() != Some(want) {
+        let _ = fs::write(control, want);
+    }
 }
 
 fn run(args: &[&str]) {
@@ -234,6 +256,7 @@ fn main() {
             {
                 run(&["ip", "link", "set", name, "up"]);
             }
+            power_policy(name, carrier(name));
             if carrier(name) && !links.contains_key(name) {
                 let mode = mode_for(name);
                 let dhcp = configure(name, &mode);
