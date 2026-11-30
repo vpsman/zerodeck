@@ -433,12 +433,13 @@ impl Vpn {
                 .enumerate()
                 .map(|(index, i)| {
                     let v = self.form.value(i);
-                    let detail =
-                        if !v.is_empty() && matches!(i.label(), "PrivateKey" | "PresharedKey") {
-                            "Set".into()
-                        } else {
-                            v
-                        };
+                    let detail = if *i == Item::Advanced {
+                        if self.form.advanced { "Hide" } else { "Show" }.into()
+                    } else if !v.is_empty() && matches!(i.label(), "PrivateKey" | "PresharedKey") {
+                        "Set".into()
+                    } else {
+                        v
+                    };
                     let label = match i {
                         Item::Field(section, key, _)
                             if *key == "PrivateKey" || *key == "PublicKey" =>
@@ -596,7 +597,14 @@ impl Vpn {
                                 Ok(Data::Saved(f.name, up, warning))
                             });
                         }
-                        Item::Advanced => self.form.advanced = !self.form.advanced,
+                        Item::Advanced => {
+                            // Opening the section moves to its first setting,
+                            // which would otherwise appear below the screen.
+                            self.form.advanced = !self.form.advanced;
+                            if self.form.advanced {
+                                self.index += 1;
+                            }
+                        }
                         Item::Generate => self.start(|| {
                             let key = vpn(&["genkey"], None)?;
                             let public = vpn(&["pubkey"], Some(&key))?;
@@ -719,7 +727,7 @@ impl Vpn {
             "vpn-advanced" => {
                 self.form = Form::new();
                 self.form.advanced = true;
-                (Page::Form, 9)
+                (Page::Form, 6)
             }
             "vpn-field" => (Page::Input(Item::Name, "example".into()), 0),
             "vpn-no-camera" => {
