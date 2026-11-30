@@ -78,6 +78,8 @@ pub struct Apps<R> {
     sample: system::Monitor,
     dialog: Option<Dialog>,
     input: String,
+    /// Show the Wi-Fi passphrase as typed instead of masked (Tab toggles).
+    reveal: bool,
     pub change: Option<crate::passphrase::Change>,
     pub notice: String,
     date: String,
@@ -118,6 +120,7 @@ impl<R: Readings> Apps<R> {
             sample: Default::default(),
             dialog: None,
             input: String::new(),
+            reveal: false,
             change: None,
             notice: String::new(),
             date: String::new(),
@@ -205,7 +208,11 @@ impl<R: Readings> Apps<R> {
             let mask;
             let (title, detail, input, action) = match d {
                 Dialog::Password(n) => {
-                    mask = "*".repeat(self.input.chars().count().min(31));
+                    mask = if self.reveal {
+                        self.input.clone()
+                    } else {
+                        "*".repeat(self.input.chars().count().min(31))
+                    };
                     (
                         "Wi-Fi passphrase",
                         n.ssid.as_str(),
@@ -239,7 +246,12 @@ impl<R: Readings> Apps<R> {
                     "Enter  Shut down",
                 ),
             };
-            c.dialog(
+            let hint = match (d, self.reveal) {
+                (Dialog::Password(_), false) => Some("Tab  Show"),
+                (Dialog::Password(_), true) => Some("Tab  Hide"),
+                _ => None,
+            };
+            c.dialog_hint(
                 title,
                 if self.notice.is_empty() {
                     detail
@@ -247,6 +259,7 @@ impl<R: Readings> Apps<R> {
                     &self.notice
                 },
                 input,
+                hint,
                 action,
             );
             return;
@@ -649,6 +662,7 @@ impl<R: Readings> Apps<R> {
         if key == Key::Escape {
             self.dialog = None;
             self.input.clear();
+            self.reveal = false;
             return Ok(());
         }
         let d = self.dialog.as_ref().unwrap();
@@ -675,6 +689,7 @@ impl<R: Readings> Apps<R> {
             }
             self.dialog = None;
             self.input.clear();
+            self.reveal = false;
             self.clock();
             if self.view == View::Wifi {
                 self.refresh_wifi()?
@@ -684,6 +699,7 @@ impl<R: Readings> Apps<R> {
                 Key::Backspace => {
                     self.input.pop();
                 }
+                Key::Tab if matches!(d, Dialog::Password(_)) => self.reveal = !self.reveal,
                 Key::Text(c) if self.input.len() < 255 => self.input.push(c),
                 _ => {}
             }

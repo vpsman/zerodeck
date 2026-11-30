@@ -14,7 +14,7 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 |---|---|
 | Launcher | `G` Moonlight, `D` CodeDeck, `T` Terminal, `W` Wi-Fi, `S` Settings, `M` Monitor, `B` Files (browse), `P` Power; arrows and Enter |
 | Terminal | Esc goes to the shell; Esc twice within 450 ms returns to the launcher and keeps the session. Shift+PgUp/PgDn scroll back. |
-| Wi-Fi | `R` scans, Up/Down select, Enter joins (asks for a passphrase on secured networks) or reconnects, Backspace or Delete, then Enter, forgets a saved network |
+| Wi-Fi | `R` scans, Up/Down select, Enter joins (asks for a passphrase on secured networks; Tab shows or hides it) or reconnects, Backspace or Delete, then Enter, forgets a saved network |
 | Settings | Bluetooth, Audio output, Volume, Brightness, Microphone and VPN appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate and About. |
 | Settings controls | F/Z/X/C work as menu arrows. Use Up/Down to select, Left/Right to adjust a value and Enter to open a page or editor. Esc returns to the row you opened. |
 | Monitor | CPU per core, RAM, SoC temperature, battery, uptime, largest processes |
