@@ -34,8 +34,6 @@ pub fn display_mode() -> io::Result<(i32, i32, i32)> {
 struct Mirror {
     isp: File,
     converted: Vec<Mapping>,
-    lcd: Mapping,
-    saved: Vec<u8>,
     rect: (u32, u32, u32, u32),
     stride: usize,
     size: u32,
@@ -63,24 +61,15 @@ impl Mirror {
         }
         stream(&isp, CAPTURE, true)?;
         stream(&isp, OUTPUT, true)?;
-        let fb = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/fb_lcd")?;
-        let mut lcd = Mapping::new(&fb, 0, 320 * 170 * 2)?;
-        let saved = lcd.bytes().to_vec();
-        lcd.bytes().fill(0);
         Ok(Self {
             isp,
             converted,
-            lcd,
-            saved,
             rect,
             stride: dst.stride as _,
             size: fmt.size,
         })
     }
-    fn show(&mut self, fd: &File, used: u32) -> io::Result<()> {
+    fn show(&mut self, fd: &File, used: u32, lcd: &mut Mapping) -> io::Result<()> {
         import(&self.isp, fd, used, self.size)?;
         let until = now() + 500_000;
         let mut read = false;
@@ -97,7 +86,7 @@ impl Mirror {
             }
             if !read && let Some(b) = dequeue(&self.isp, CAPTURE, MMAP)? {
                 let (x, y, w, h) = self.rect;
-                let dst = self.lcd.bytes();
+                let dst = lcd.bytes();
                 let src = self.converted[b.index].bytes();
                 for row in 0..h as usize {
                     let off = ((y as usize + row) * 320 + x as usize) * 2;
@@ -112,7 +101,28 @@ impl Mirror {
         Ok(())
     }
 }
-impl Drop for Mirror {
+struct Panel {
+    lcd: Mapping,
+    saved: Vec<u8>,
+}
+impl Panel {
+    fn new() -> io::Result<Self> {
+        let fb = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/fb_lcd")?;
+        let mut lcd = Mapping::new(&fb, 0, 320 * 170 * 2)?;
+        let saved = lcd.bytes().to_vec();
+        Ok(Self { lcd, saved })
+    }
+
+    fn stats(&mut self, stats: &Stats) {
+        for (row, pixels) in stats.pixels().chunks_exact(stats::WIDTH * 2).enumerate() {
+            self.lcd.bytes()[row * 640..row * 640 + pixels.len()].copy_from_slice(pixels);
+        }
+    }
+}
+impl Drop for Panel {
     fn drop(&mut self) {
         self.lcd.bytes().copy_from_slice(&self.saved)
     }
@@ -121,7 +131,8 @@ impl Drop for Mirror {
 struct Capture {
     overlay: Option<Overlay>,
     held: Option<usize>,
-    mirror: Mirror,
+    mirror: Option<Mirror>,
+    panel: Panel,
     bufs: Vec<File>,
     flip: Samples,
     vblank: Samples,
@@ -142,7 +153,7 @@ impl Capture {
         if w == 0 || h == 0 || w > fmt.stride || h > fmt.height {
             return Err(io::Error::other("invalid decoder crop"));
         }
-        let mirror = Mirror::new(&fmt, w, h)?;
+        let panel = Panel::new()?;
         let count = request(f, CAPTURE, 6, MMAP)?;
         let bufs = (0..count)
             .map(|i| export(f, i))
@@ -156,7 +167,8 @@ impl Capture {
             fmt.stride, fmt.height
         );
         Ok(Self {
-            mirror,
+            panel,
+            mirror: None,
             bufs,
             overlay: None,
             format: fmt,
@@ -177,7 +189,14 @@ impl Capture {
         }
         Ok(())
     }
-    fn show(&mut self, f: &File, b: Frame, stats: Option<&Stats>) -> io::Result<()> {
+    fn show(
+        &mut self,
+        f: &File,
+        b: Frame,
+        stats: Option<&Stats>,
+        host: &str,
+        stats_changed: bool,
+    ) -> io::Result<()> {
         let time = now();
         if time >= self.next_probe {
             self.next_probe = time + 3_000_000;
@@ -200,6 +219,13 @@ impl Capture {
                         .transpose()
                 }) {
                     Ok(overlay) => {
+                        if overlay.is_some() {
+                            self.mirror = None;
+                            self.panel
+                                .lcd
+                                .bytes()
+                                .copy_from_slice(crate::panel::hdmi_screen(host).data());
+                        }
                         self.overlay = overlay;
                     }
                     Err(e) => eprintln!("HDMI: {e}"),
@@ -218,15 +244,23 @@ impl Capture {
                 }
             }
         }
-        if time >= self.next_lcd {
+        if self.overlay.is_some() {
+            if stats_changed && let Some(stats) = stats {
+                self.panel.stats(stats);
+            }
+        } else if self.mirror.is_none() || time >= self.next_lcd {
             let start = now();
-            self.mirror.show(&self.bufs[b.index], b.used)?;
+            let mirror = match &mut self.mirror {
+                Some(mirror) => mirror,
+                slot @ None => {
+                    self.panel.lcd.bytes().fill(0);
+                    slot.insert(Mirror::new(&self.format, self.visible.0, self.visible.1)?)
+                }
+            };
+            mirror.show(&self.bufs[b.index], b.used, &mut self.panel.lcd)?;
             if let Some(stats) = stats {
                 self.lcd_time.add(now() - start);
-                for (row, pixels) in stats.pixels().chunks_exact(stats::WIDTH * 2).enumerate() {
-                    self.mirror.lcd.bytes()[row * 640..row * 640 + pixels.len()]
-                        .copy_from_slice(pixels);
-                }
+                self.panel.stats(stats);
             }
             self.next_lcd = time + 33_334;
         }
@@ -241,7 +275,12 @@ impl Capture {
         Ok(())
     }
 }
-fn render(f: File, stop: Arc<AtomicBool>, traffic: Option<Arc<Traffic>>) -> io::Result<()> {
+fn render(
+    f: File,
+    stop: Arc<AtomicBool>,
+    traffic: Option<Arc<Traffic>>,
+    host: String,
+) -> io::Result<()> {
     let mut stats = traffic.as_ref().map(|_| Stats::default());
     let mut capture = None;
     let mut count = 0;
@@ -304,16 +343,18 @@ fn render(f: File, stop: Arc<AtomicBool>, traffic: Option<Arc<Traffic>>) -> io::
             }
         }
         if let Some(b) = latest {
+            let mut stats_changed = false;
             if let (Some(s), Some(t)) = (&mut stats, &traffic) {
                 c.ready.add(ready_count);
-                if s.refresh(c.visible, t) {
+                stats_changed = s.refresh(c.visible, t);
+                if stats_changed {
                     c.ready.report("CAPTURE frames ready");
                     c.lcd_time.report("LCD mirror us");
                     c.flip.report("HDMI SETPLANE us");
                     c.vblank.report("QBUF to HDMI vblank us");
                 }
             }
-            c.show(&f, b, stats.as_ref())?;
+            c.show(&f, b, stats.as_ref(), &host, stats_changed)?;
         }
     }
     Ok(())
@@ -327,6 +368,7 @@ pub struct Decoder {
     last_frame: Option<i32>,
     enqueue_us: u64,
     host: Samples,
+    host_name: String,
     prequeue: Samples,
     occupied: Samples,
     sample_count: u32,
@@ -335,8 +377,9 @@ pub struct Decoder {
     worker: Option<JoinHandle<()>>,
 }
 impl Decoder {
-    pub fn new(stats: bool) -> Self {
+    pub fn new(stats: bool, host_name: String) -> Self {
         Self {
+            host_name,
             traffic: stats.then(|| Arc::new(Traffic::default())),
             ..Self::default()
         }
@@ -357,8 +400,9 @@ impl VideoSink for Decoder {
         let stop = self.stop.clone();
         stop.store(false, Ordering::Relaxed);
         let traffic = self.traffic.clone();
+        let host = self.host_name.clone();
         self.worker = Some(thread::spawn(move || {
-            if let Err(e) = render(reader, stop, traffic) {
+            if let Err(e) = render(reader, stop, traffic, host) {
                 crate::stream::video_failed(e);
             }
         }));
