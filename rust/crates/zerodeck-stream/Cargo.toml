@@ -22,3 +22,7 @@ desk-lock = { path = "../desk-lock" }
 ui = { path = "../ui" }
 linux-display = { path = "../linux-display" }
 embedded-graphics = "=0.8.2"
+
+[dev-dependencies]
+ui = { path = "../ui" }
+embedded-graphics = "=0.8.2"

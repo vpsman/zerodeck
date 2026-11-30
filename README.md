@@ -73,7 +73,7 @@ Screenshots are the repo's reference renders, made from sample data.
   no project, create projects, answer approvals, settle and snooze threads,
   and take push-to-talk dictation. See [docs/codedeck.md](docs/codedeck.md).
 - **Moonlight.** Streams from several Sunshine or Apollo hosts to HDMI, at
-  the monitor's best mode, mirrored to the LCD. It has stream settings and
+  the monitor's best mode, or on the LCD when disconnected. It has stream settings and
   sends the microphone to the host over VBAN.
 - **Audio.** PipeWire, system-wide: speaker, 3.5 mm jack, HDMI, USB headsets
   and Bluetooth, including headset microphones with Music/Headset profiles.

@@ -45,7 +45,7 @@ The standalone client accepts the same options for one session, for example
 | `--swap-alt-meta` | Exchange Alt and Meta on the host. Default off. |
 | `--stats` | Show received and decoded fps, frame drops per interval, received video Mbps, decode latency and available RTT on the LCD and in the stream log. The log also records RTT deviation, host processing, queue depth, assembly-to-decoder time, LCD copy and HDMI presentation timing. Default off. |
 
-Video uses the hardware H.264 decoder. The LCD mirror refreshes at up to 30 fps.
+Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI” and the host name. Optional stats update once a second. The LCD follows the desk dim and blank timers. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
 
 Under **Settings → Security → Disk passphrase**, enter the current passphrase, then type the
 new passphrase twice. Use at least eight printable ASCII characters. Spaces count.

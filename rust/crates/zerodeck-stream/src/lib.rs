@@ -10,6 +10,8 @@ pub mod hosts;
 pub mod http;
 #[cfg(target_arch = "aarch64")]
 pub mod input;
+#[cfg(any(test, target_arch = "aarch64"))]
+mod panel;
 #[cfg(target_arch = "aarch64")]
 mod plane;
 pub mod settings;

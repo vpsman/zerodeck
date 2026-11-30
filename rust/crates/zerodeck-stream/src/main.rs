@@ -236,7 +236,7 @@ fn stream(
             ri_key,
             ri_key_id,
         };
-        stream::start(&cfg, Box::new(Decoder::new(stats)))
+        stream::start(&cfg, Box::new(Decoder::new(stats, host.name.clone())))
     };
     struct Session<F> {
         connect: F,
