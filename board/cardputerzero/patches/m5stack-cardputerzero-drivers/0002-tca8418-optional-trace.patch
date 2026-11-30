@@ -1,0 +1,41 @@
+From: zerodeck
+Subject: [PATCH] tca8418: optional trace of raw key events
+
+With the "trace" module parameter set (writable in sysfs), log every
+interrupt status read and every key FIFO byte, to tell keys the chip never
+reported from ones the driver dropped.
+
+--- a/modules/tca8418-1.0/tca8418_keypad_m5stack.c	2026-11-30 11:25:55.456029798 +0000
++++ b/modules/tca8418-1.0/tca8418_keypad_m5stack.c	2026-11-30 11:25:55.460029843 +0000
+@@ -520,6 +520,11 @@
+ }
+ 
+ 
++/* Diagnostics: log every interrupt status and FIFO byte the chip reports. */
++static bool trace;
++module_param(trace, bool, 0644);
++MODULE_PARM_DESC(trace, "log raw interrupt status and key FIFO bytes");
++
+ static void tca8418_read_keypad(struct tca8418_keypad *keypad_data)
+ {
+ 	int error, col, row;
+@@ -533,6 +538,9 @@
+ 			break;
+ 		}
+ 
++		if (trace)
++			dev_info(&keypad_data->client->dev, "fifo %02x\n", reg);
++
+ 		/* Assume that key code 0 signifies empty FIFO */
+ 		if (reg <= 0)
+ 			break;
+@@ -570,6 +578,9 @@
+ 			return;
+ 		}
+ 
++		if (trace)
++			dev_info(&keypad_data->client->dev, "int_stat %02x\n", reg);
++
+ 		if (!reg)
+ 			return;
+ 

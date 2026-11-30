@@ -1,0 +1,638 @@
+//! A/B slot updates for zerodeck, with the Raspberry Pi firmware's one-shot
+//! tryboot as the fallback.
+//!
+//! Layout: the FAT boot partition holds the firmware and one directory per
+//! slot (`a/`, `b/`) with that slot's kernel, DTB, overlays, `cmdline.txt`,
+//! `config.txt` and `manifest`. Root filesystems are on p2 (a) and p3 (b).
+//! `/boot/config.txt` selects the committed slot with `os_prefix=`; an
+//! install writes the candidate into `/boot/tryboot.txt`, which the firmware
+//! reads instead of `config.txt` only on a reboot with the tryboot flag set.
+//! Any later reset (reboot, watchdog, panic, power loss) returns to the
+//! committed slot unless the candidate was committed.
+//!
+//! The root slots are encrypted (see `Encrypted`); the boot partition is not.
+
+mod reflash;
+mod tar;
+
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Duration;
+
+const BOOT_DEV: &str = "/dev/mmcblk0p1";
+const BOOT: &str = "/boot";
+const CHOSEN: &str = "/proc/device-tree/chosen";
+const RELEASE: &str = "/etc/zerodeck-release";
+const GUARD_SECS: u64 = 300;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn err<E: std::fmt::Display>(what: impl std::fmt::Display) -> impl FnOnce(E) -> String {
+    move |e| format!("{what}: {e}")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    fn name(self) -> &'static str {
+        match self {
+            Slot::A => "a",
+            Slot::B => "b",
+        }
+    }
+    fn other(self) -> Slot {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+    fn root_dev(self) -> &'static str {
+        match self {
+            Slot::A => "/dev/mmcblk0p2",
+            Slot::B => "/dev/mmcblk0p3",
+        }
+    }
+    fn parse(s: &str) -> Option<Slot> {
+        match s.trim().trim_end_matches('/') {
+            "a" => Some(Slot::A),
+            "b" => Some(Slot::B),
+            _ => None,
+        }
+    }
+}
+
+fn dt_string(path: &str) -> Result<String> {
+    let raw = fs::read(path).map_err(err(path))?;
+    Ok(String::from_utf8_lossy(&raw)
+        .trim_end_matches('\0')
+        .to_string())
+}
+
+/// The slot the firmware booted, from the `os_prefix` it passes in the DT.
+fn running_slot() -> Result<Slot> {
+    let prefix = dt_string(&format!("{CHOSEN}/os_prefix"))?;
+    Slot::parse(&prefix)
+        .ok_or_else(|| format!("booted with os_prefix {prefix:?}: this image has no A/B layout"))
+}
+
+/// Whether this boot used tryboot.txt.
+fn tryboot_flag() -> bool {
+    fs::read(format!("{CHOSEN}/bootloader/tryboot"))
+        .map(|b| b.iter().any(|&x| x != 0))
+        .unwrap_or(false)
+}
+
+fn release_version() -> String {
+    fs::read_to_string(RELEASE)
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                l.strip_prefix("VERSION=")
+                    .map(|v| v.trim_matches('"').to_string())
+            })
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn is_mounted(target: &str) -> bool {
+    fs::read_to_string("/proc/mounts")
+        .map(|m| {
+            m.lines().any(|l| {
+                let mut f = l.split_whitespace();
+                let dev = f.next().unwrap_or("");
+                let dir = f.next().unwrap_or("");
+                dev == target || dir == target
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn run(cmd: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new(cmd).args(args).status().map_err(err(cmd))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{cmd} {}: {status}", args.join(" ")))
+    }
+}
+
+fn sync() {
+    unsafe { libc::sync() };
+}
+
+/// The boot partition, mounted for the duration of a command.
+struct BootMount {
+    ours: bool,
+    remounted: bool,
+}
+
+impl BootMount {
+    fn open(rw: bool) -> Result<BootMount> {
+        let opts = if rw { "rw" } else { "ro" };
+        if is_mounted(BOOT) {
+            if rw {
+                run("mount", &["-o", "remount,rw", BOOT])?;
+            }
+            return Ok(BootMount {
+                ours: false,
+                remounted: rw,
+            });
+        }
+        fs::create_dir_all(BOOT).map_err(err(BOOT))?;
+        run("mount", &["-t", "vfat", "-o", opts, BOOT_DEV, BOOT])?;
+        Ok(BootMount {
+            ours: true,
+            remounted: false,
+        })
+    }
+}
+
+impl Drop for BootMount {
+    fn drop(&mut self) {
+        sync();
+        if self.ours {
+            let _ = run("umount", &[BOOT]);
+        } else if self.remounted {
+            let _ = run("mount", &["-o", "remount,ro", BOOT]);
+        }
+    }
+}
+
+fn boot_path(rel: &str) -> PathBuf {
+    Path::new(BOOT).join(rel)
+}
+
+/// The slot a config.txt / tryboot.txt selects with its last `os_prefix=`.
+fn prefix_slot(cfg: &str) -> Option<Slot> {
+    cfg.lines()
+        .filter_map(|l| l.trim().strip_prefix("os_prefix="))
+        .next_back()
+        .and_then(Slot::parse)
+}
+
+/// The slot `/boot/config.txt` selects.
+fn committed_slot() -> Result<Slot> {
+    let cfg = fs::read_to_string(boot_path("config.txt")).map_err(err("/boot/config.txt"))?;
+    prefix_slot(&cfg).ok_or_else(|| "/boot/config.txt selects no slot".into())
+}
+
+fn slot_version(slot: Slot) -> String {
+    fs::read_to_string(boot_path(&format!("{}/manifest", slot.name())))
+        .ok()
+        .and_then(|m| Manifest::parse(&m).ok())
+        .map(|m| m.version)
+        .unwrap_or_else(|| "-".into())
+}
+
+/// Write a file on the FAT via a temporary name and rename it into place.
+fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut f = File::create(&tmp).map_err(err(tmp.display()))?;
+    f.write_all(data).map_err(err(tmp.display()))?;
+    f.sync_all().map_err(err(tmp.display()))?;
+    drop(f);
+    fs::rename(&tmp, path).map_err(err(path.display()))
+}
+
+fn slot_config(slot: Slot) -> Result<String> {
+    let path = boot_path(&format!("{}/config.txt", slot.name()));
+    let mut cfg = fs::read_to_string(&path).map_err(err(path.display()))?;
+    if !cfg.ends_with('\n') {
+        cfg.push('\n');
+    }
+    cfg.push_str(&format!("\n[all]\nos_prefix={}/\n", slot.name()));
+    Ok(cfg)
+}
+
+struct Manifest {
+    version: String,
+    files: BTreeMap<String, (u64, String)>,
+}
+
+impl Manifest {
+    fn parse(text: &str) -> Result<Manifest> {
+        let mut version = None;
+        let mut files = BTreeMap::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            match f.as_slice() {
+                ["version", v] => version = Some(v.to_string()),
+                ["file", path, size, sha] => {
+                    let size = size
+                        .parse()
+                        .map_err(err(format!("manifest size for {path}")))?;
+                    files.insert(path.to_string(), (size, sha.to_lowercase()));
+                }
+                [] => {}
+                _ => return Err(format!("bad manifest line: {line}")),
+            }
+        }
+        let version = version.ok_or("manifest has no version")?;
+        Ok(Manifest { version, files })
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Copy `size` bytes from `src` to `dst`, returning their sha256.
+fn copy_hashed(src: &mut impl Read, dst: &mut impl Write, size: u64) -> Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut left = size;
+    while left > 0 {
+        let n = (left as usize).min(buf.len());
+        src.read_exact(&mut buf[..n]).map_err(err("bundle"))?;
+        hasher.update(&buf[..n]);
+        dst.write_all(&buf[..n]).map_err(err("write"))?;
+        left -= n as u64;
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// Re-read `size` bytes of a block device from the card (not the page cache).
+fn hash_device(dev: &str, size: u64) -> Result<String> {
+    let mut f = File::open(dev).map_err(err(dev))?;
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    copy_hashed(&mut f, &mut io::sink(), size)
+}
+
+fn install() -> Result<()> {
+    let running = running_slot()?;
+    let target = running.other();
+    let _boot = BootMount::open(true)?;
+    let committed = committed_slot()?;
+    if committed != running {
+        return Err(format!(
+            "running slot {} is an uncommitted try (committed: {}); commit or roll back first",
+            running.name(),
+            committed.name()
+        ));
+    }
+    if is_mounted(target.root_dev()) {
+        return Err(format!("{} is mounted", target.root_dev()));
+    }
+
+    let staging = boot_path(&format!(".new-{}", target.name()));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging).map_err(err(staging.display()))?;
+    let _ = fs::remove_file(boot_path("tryboot.txt"));
+
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut reader = tar::Reader::new(&mut input);
+    let mut manifest: Option<(Manifest, String)> = None;
+    let mut seen = Vec::new();
+
+    while let Some(entry) = reader.next_entry().map_err(err("bundle"))? {
+        if entry.kind != tar::Kind::File {
+            reader.skip(&entry).map_err(err("bundle"))?;
+            continue;
+        }
+        let name = entry.name.clone();
+        if name == "manifest" {
+            let mut text = String::new();
+            reader
+                .read_to_string(&entry, &mut text)
+                .map_err(err("manifest"))?;
+            manifest = Some((Manifest::parse(&text)?, text));
+            continue;
+        }
+        let (m, _) = manifest
+            .as_ref()
+            .ok_or("bundle must start with its manifest")?;
+        let (size, sha) = m
+            .files
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("{name} is not in the manifest"))?;
+        if size != entry.size {
+            return Err(format!(
+                "{name}: {} bytes, manifest says {size}",
+                entry.size
+            ));
+        }
+        let got = if name == "rootfs.ext4" {
+            let slot = Encrypted::open(target.root_dev())?;
+            let dev = slot.dev.as_str();
+            if size > device_size(dev)? {
+                return Err(format!("{name} ({size} bytes) does not fit in {dev}"));
+            }
+            eprintln!("writing {name} ({size} bytes) to {dev}");
+            let mut out = OpenOptions::new().write(true).open(dev).map_err(err(dev))?;
+            let got = reader.copy(&entry, |r| copy_hashed(r, &mut out, size))?;
+            out.sync_all().map_err(err(dev))?;
+            drop(out);
+            if got == sha {
+                let back = hash_device(dev, size)?;
+                if back != sha {
+                    return Err(format!("{dev} reads back {back}, expected {sha}"));
+                }
+            }
+            got
+        } else if let Some(rel) = name.strip_prefix("boot/") {
+            if rel.contains("..") || rel.starts_with('/') {
+                return Err(format!("unsafe path {name}"));
+            }
+            let path = staging.join(rel);
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(err(dir.display()))?;
+            }
+            let mut out = File::create(&path).map_err(err(path.display()))?;
+            let got = reader.copy(&entry, |r| copy_hashed(r, &mut out, size))?;
+            out.sync_all().map_err(err(path.display()))?;
+            got
+        } else {
+            return Err(format!("unexpected bundle entry {name}"));
+        };
+        if got != sha {
+            return Err(format!("{name}: sha256 {got}, manifest says {sha}"));
+        }
+        seen.push(name);
+    }
+
+    let (m, text) = manifest.ok_or("empty bundle")?;
+    for name in m.files.keys() {
+        if !seen.contains(name) {
+            return Err(format!("bundle is missing {name}"));
+        }
+    }
+    if !seen.iter().any(|n| n == "rootfs.ext4") {
+        return Err("bundle has no rootfs.ext4".into());
+    }
+
+    let cmdline_path = staging.join("cmdline.txt");
+    let cmdline = fs::read_to_string(&cmdline_path).map_err(err("boot/cmdline.txt"))?;
+    write_replace(
+        &cmdline_path,
+        cmdline.replace("@ROOT@", target.root_dev()).as_bytes(),
+    )?;
+    write_replace(&staging.join("manifest"), text.as_bytes())?;
+
+    let slot_dir = boot_path(target.name());
+    let _ = fs::remove_dir_all(&slot_dir);
+    fs::rename(&staging, &slot_dir).map_err(err(slot_dir.display()))?;
+    write_replace(&boot_path("tryboot.txt"), slot_config(target)?.as_bytes())?;
+    sync();
+    println!("installed {} into slot {}", m.version, target.name());
+    Ok(())
+}
+
+/// Root slots are LUKS2 volumes keyed by a key file on /data (made by
+/// zerodeck-unlock when it encrypted the card). Installing opens the target
+/// slot, formatting it first if it is not encrypted yet.
+const ROOT_KEY: &str = "/data/zerodeck/root.key";
+const STAGE: &str = "zerodeck-install";
+
+struct Encrypted {
+    dev: String,
+}
+
+impl Encrypted {
+    fn open(part: &str) -> Result<Encrypted> {
+        if fs::metadata(ROOT_KEY).is_err() {
+            return Err(format!("{ROOT_KEY} is missing: is the card encrypted?"));
+        }
+        let key = ["--key-file", ROOT_KEY];
+        let _ = Command::new("cryptsetup")
+            .args(["close", STAGE])
+            .stderr(std::process::Stdio::null())
+            .status();
+        let luks = Command::new("cryptsetup")
+            .args(["isLuks", part])
+            .status()
+            .map_err(err("cryptsetup"))?;
+        if !luks.success() {
+            eprintln!("encrypting {part}");
+            let mut args = vec![
+                "--batch-mode",
+                "luksFormat",
+                "--type",
+                "luks2",
+                "--cipher",
+                "xchacha12,aes-adiantum-plain64",
+                "--key-size",
+                "256",
+                "--sector-size",
+                "4096",
+                "--pbkdf",
+                "pbkdf2",
+                "--pbkdf-force-iterations",
+                "1000",
+            ];
+            args.extend_from_slice(&key);
+            args.push(part);
+            run("cryptsetup", &args)?;
+        }
+        let mut args = vec!["open", "--type", "luks2"];
+        args.extend_from_slice(&key);
+        args.extend_from_slice(&[part, STAGE]);
+        run("cryptsetup", &args)?;
+        Ok(Encrypted {
+            dev: format!("/dev/mapper/{STAGE}"),
+        })
+    }
+}
+
+impl Drop for Encrypted {
+    fn drop(&mut self) {
+        let _ = Command::new("cryptsetup").args(["close", STAGE]).status();
+    }
+}
+
+fn device_size(dev: &str) -> Result<u64> {
+    let f = File::open(dev).map_err(err(dev))?;
+    let mut n: u64 = 0;
+    // linux/fs.h BLKGETSIZE64
+    if unsafe { libc::ioctl(f.as_raw_fd(), 0x8008_1272, &mut n) } < 0 {
+        return Err(format!("{dev}: {}", io::Error::last_os_error()));
+    }
+    Ok(n)
+}
+
+/// Set the firmware's one-shot tryboot flag through the VideoCore mailbox,
+/// so an ordinary (clean) reboot then loads tryboot.txt.
+fn set_tryboot_flag() -> Result<()> {
+    const IOCTL_MBOX_PROPERTY: libc::c_ulong = 0xC008_6400; // _IOWR(100, 0, char *)
+    const SET_REBOOT_FLAGS: u32 = 0x0003_8064;
+    #[repr(C, align(16))]
+    struct Msg([u32; 7]);
+    let mut msg = Msg([7 * 4, 0, SET_REBOOT_FLAGS, 4, 0, 1, 0]);
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/vcio")
+        .map_err(err("/dev/vcio"))?;
+    let rc = unsafe { libc::ioctl(f.as_raw_fd(), IOCTL_MBOX_PROPERTY as _, msg.0.as_mut_ptr()) };
+    if rc < 0 || msg.0[1] != 0x8000_0000 {
+        return Err(format!(
+            "firmware refused SET_REBOOT_FLAGS (rc {rc}, status {:#x}): {}",
+            msg.0[1],
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn try_boot() -> Result<()> {
+    let running = running_slot()?;
+    {
+        let _boot = BootMount::open(false)?;
+        let cfg = fs::read_to_string(boot_path("tryboot.txt"))
+            .map_err(|_| "nothing to try: no /boot/tryboot.txt (run install first)".to_string())?;
+        let slot = prefix_slot(&cfg).ok_or("tryboot.txt selects no slot")?;
+        if slot == running {
+            return Err(format!(
+                "tryboot.txt selects the running slot {}",
+                slot.name()
+            ));
+        }
+        println!(
+            "rebooting into slot {} ({}) once",
+            slot.name(),
+            slot_version(slot)
+        );
+    }
+    set_tryboot_flag()?;
+    run("reboot", &[])
+}
+
+fn commit() -> Result<()> {
+    let running = running_slot()?;
+    let _boot = BootMount::open(true)?;
+    if committed_slot()? == running {
+        println!("slot {} is already committed", running.name());
+        return Ok(());
+    }
+    write_replace(&boot_path("config.txt"), slot_config(running)?.as_bytes())?;
+    let _ = fs::remove_file(boot_path("tryboot.txt"));
+    sync();
+    println!("committed slot {} ({})", running.name(), release_version());
+    Ok(())
+}
+
+fn rollback() -> Result<()> {
+    let running = running_slot()?;
+    let committed = {
+        let _boot = BootMount::open(true)?;
+        let committed = committed_slot()?;
+        if committed == running {
+            return Err(format!(
+                "slot {} is committed: nothing to roll back",
+                running.name()
+            ));
+        }
+        drop_trial();
+        committed
+    };
+    println!("rebooting into committed slot {}", committed.name());
+    run("reboot", &[])
+}
+
+/// A failed trial: remove tryboot.txt so a later `try` cannot boot it again.
+/// The boot partition must be mounted read-write.
+fn drop_trial() {
+    let _ = fs::remove_file(boot_path("tryboot.txt"));
+}
+
+fn status() -> Result<()> {
+    let running = running_slot()?;
+    let _boot = BootMount::open(false)?;
+    let committed = committed_slot()?;
+    let pending = fs::read_to_string(boot_path("tryboot.txt"))
+        .ok()
+        .and_then(|c| prefix_slot(&c));
+    let text = format!(
+        "running={}\ncommitted={}\ntryboot={}\npending={}\nversion={}\nslot_a={}\nslot_b={}\n",
+        running.name(),
+        committed.name(),
+        u8::from(tryboot_flag()),
+        pending.map_or("-", Slot::name),
+        release_version(),
+        slot_version(Slot::A),
+        slot_version(Slot::B),
+    );
+    // A reader that stops early (`| head`) must not abort us with /boot
+    // still mounted: ignore write errors.
+    let _ = io::stdout().write_all(text.as_bytes());
+    Ok(())
+}
+
+/// After a tryboot, fall back to the committed slot unless someone commits
+/// within `secs`.
+fn guard(secs: u64) -> Result<()> {
+    let running = running_slot()?;
+    let committed = || -> Result<Slot> {
+        let _boot = BootMount::open(false)?;
+        committed_slot()
+    };
+    if committed()? == running {
+        return Ok(());
+    }
+    eprintln!(
+        "zerodeck-update: slot {} is on trial; rolling back in {secs}s unless committed",
+        running.name()
+    );
+    std::thread::sleep(Duration::from_secs(secs));
+    if committed()? == running {
+        return Ok(());
+    }
+    eprintln!(
+        "zerodeck-update: slot {} was not committed; rebooting",
+        running.name()
+    );
+    if let Ok(_boot) = BootMount::open(true) {
+        drop_trial();
+    }
+    run("reboot", &[])
+}
+
+const USAGE: &str = "usage: zerodeck-update <command>
+  status          show slots, versions and trial state
+  install         read an update bundle (tar) on stdin into the inactive slot
+  try             reboot once into the installed slot (tryboot)
+  commit          make the running slot the default
+  rollback        reboot into the committed slot
+  guard [SECS]    after a tryboot, reboot unless committed within SECS (300)
+  reflash         read a whole-card image stream (from zdctl flash) on stdin,
+                  verify it in RAM, then rewrite the card and reboot";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["status"] => status(),
+        ["install"] => install(),
+        ["try"] => try_boot(),
+        ["commit"] => commit(),
+        ["rollback"] => rollback(),
+        ["guard"] => guard(GUARD_SECS),
+        ["guard", s] => s.parse().map_err(err("SECS")).and_then(guard),
+        ["reflash"] => reflash::reflash(),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("zerodeck-update: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

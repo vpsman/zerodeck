@@ -1,0 +1,193 @@
+#!/bin/sh
+# zerodeck initramfs: unlock the encrypted card, then boot this slot's root.
+# zerodeck-unlock opens /dev/mapper/data and /dev/mapper/root (and on a
+# fresh card encrypts everything first).
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# No udev here: libdevmapper makes the /dev/mapper nodes itself.
+export DM_DISABLE_UDEV=1
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /run /tmp /mnt /newroot
+
+# Test images log each step to initramfs.log on the boot partition, which
+# survives the reset that follows a failed boot.
+log() {
+	echo "initramfs: $*" > /dev/kmsg
+	read -r up _ < /proc/uptime
+	echo "$up $*" >> /tmp/initramfs.log
+}
+
+# Test images: copy the boot's diagnostics to the boot partition, which
+# survives a failed or stuck boot. One writer at a time (a lock directory),
+# so the background tasks can call it too.
+flush_log() {
+	[ -e /etc/zerodeck-test-image ] || return 0
+	mkdir /tmp/flush.lock 2>/dev/null || return 0
+	if [ -e /dev/mmcblk0p1 ] && mkdir -p /mnt/boot && mount -t vfat /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
+		{
+			cat /tmp/initramfs.log
+			echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
+			echo "--- addresses"; ip -4 -o addr 2>/dev/null
+			echo "--- listening"; netstat -ltn 2>/dev/null
+			echo "--- kernel"; dmesg | grep -v "Mode Mismatch" | tail -n 60
+		} > /mnt/boot/initramfs-last.log 2>&1
+		[ -n "${1:-}" ] && cat /tmp/initramfs.log >> /mnt/boot/initramfs.log
+		umount /mnt/boot
+	fi
+	rmdir /tmp/flush.lock
+}
+fail() {
+	log "failed: $*"
+	flush_log final
+	sleep 5
+	reboot -f
+}
+
+log "start: $(cat /proc/cmdline)"
+
+# Drivers: what udev would load for the devices present (coldplug, a few
+# rounds, since some devices only appear once their parent's driver binds),
+# plus dm-crypt and its algorithms. Only the modules shipped here can load.
+modprobe -a dm_crypt adiantum nhpoly1305_neon algif_skcipher algif_hash nls_iso8859_1 2>/dev/null
+for _ in 1 2 3 4; do
+	for f in /sys/bus/*/devices/*/modalias; do
+		read -r alias < "$f" 2>/dev/null && modprobe -q "$alias" 2>/dev/null
+	done
+	usleep 200000
+done
+log "modules: $(cut -d' ' -f1 /proc/modules 2>/dev/null | tr '\n' ' ')"
+
+# Wait for the LCD framebuffer (named as udev would: /dev/fb_lcd) and the
+# keyboard, which probe after the expander they hang off.
+i=0
+while [ $i -lt 200 ]; do
+	if [ ! -e /dev/fb_lcd ]; then
+		for fb in /sys/class/graphics/fb*; do
+			[ "$(cat "$fb/name" 2>/dev/null)" = panel-mipi-dbid ] && ln -sf "/dev/${fb##*/}" /dev/fb_lcd
+		done
+	fi
+	keyboard=
+	for n in /sys/class/input/input*/name; do
+		[ "$(cat "$n" 2>/dev/null)" = tca8418c ] && keyboard=1
+	done
+	[ -e /dev/fb_lcd ] && [ -n "$keyboard" ] && break
+	i=$((i + 1))
+	usleep 50000
+done
+log "after $((i * 50)) ms: fb_lcd $(ls /dev/fb_lcd 2>&1), keyboard ${keyboard:-missing}"
+[ -e /dev/fb_lcd ] || ln -sf /dev/fb0 /dev/fb_lcd
+
+# The backlight probes dark; the desk sets the user's level later.
+for b in /sys/class/backlight/*; do
+	[ -e "$b/max_brightness" ] || continue
+	echo 0 > "$b/bl_power" 2>/dev/null
+	echo $(($(cat "$b/max_brightness") * 3 / 4)) > "$b/brightness"
+done
+
+# Test images: the passphrase can come over USB (the gadget's serial port,
+# or TCP over its network link) and over wired Ethernet, both at once, with
+# the USB switch free to move at any time. The gadget is the system's own
+# (it adopts it after switching root); it is only made at Slave and never
+# unbound (see /usr/libexec/zerodeck/usb-gadget).
+if [ -e /etc/zerodeck-test-image ]; then
+	modprobe -a libcomposite usb_f_acm usb_f_ncm 2>/dev/null
+	mount -t configfs none /sys/kernel/config
+	. /usr/libexec/zerodeck/usb-gadget
+	# At Host the hub enumerates within a second or two of the controller.
+	i=0
+	while usb_device_role && [ $i -lt 20 ]; do i=$((i + 1)); usleep 100000; done
+	if usb_device_role; then log "usb: Slave"; else log "usb: Host; the gadget waits for Slave"; fi
+	gadget_await &
+	GADGET=$!
+fi
+
+# Wired Ethernet, for as long as the unlock screen waits: any wired link
+# with a cable and no address gets a DHCP lease, however often the switch
+# moves (at Slave the hub, and its Ethernet, are off).
+if [ -e /etc/zerodeck-test-image ]; then
+	# Loaded now, so an adapter that appears later (the switch moved to
+	# Host) binds at once: nothing else loads drivers in the initramfs.
+	modprobe -a r8152 cdc_ether ax88179_178a sr9700 sr9800 2>/dev/null
+	(
+		while :; do
+			for n in /sys/class/net/*; do
+				n=${n##*/}
+				case "$n" in lo | usb* | wlan*) continue ;; esac
+				[ -e "/sys/class/net/$n/device" ] || continue
+				ip link set "$n" up 2>/dev/null
+				[ "$(cat "/sys/class/net/$n/carrier" 2>/dev/null)" = 1 ] || continue
+				ip -4 -o addr show "$n" | grep -q inet && continue
+				udhcpc -i "$n" -n -q -t 3 -T 2 -x hostname:zerodeck -s /etc/udhcpc.script >/dev/null 2>&1
+				log "network: $n $(ip -4 -o addr show "$n" | awk '{print $4}')"
+			done
+			sleep 1
+		done
+	) &
+	WIRED=$!
+fi
+
+log "unlocking"
+# While the unlock screen waits, keep the diagnostics on disk current. One
+# worker owns the boot partition mount; it stops on request between
+# flushes, so it is never killed holding the mount.
+if [ -e /etc/zerodeck-test-image ]; then
+	(
+		while [ ! -e /tmp/flush.stop ]; do
+			flush_log
+			i=0
+			while [ ! -e /tmp/flush.stop ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+		done
+	) &
+	FLUSHER=$!
+fi
+# An update on trial (booted from a slot that isn't the committed one) that
+# nobody unlocks within 5 minutes goes back to the committed slot: a reset
+# boots it, and the trial is one-shot. A normal boot waits for as long as
+# it takes.
+running=$(tr -d '\0' < /proc/device-tree/chosen/os_prefix 2>/dev/null)
+committed=
+if mkdir -p /mnt/cfg && mount -t vfat -o ro /dev/mmcblk0p1 /mnt/cfg 2>/dev/null; then
+	committed=$(sed -n 's/^os_prefix=//p' /mnt/cfg/config.txt | tail -n1)
+	umount /mnt/cfg
+fi
+if [ -n "$running" ] && [ -n "$committed" ] && [ "$running" != "$committed" ]; then
+	log "trial boot of $running (committed $committed): 5 minutes to unlock"
+	( sleep 300; [ -e /tmp/unlocked ] || { log "trial not unlocked in 5 minutes; back to $committed"; flush_log final; reboot -f; } ) &
+fi
+zerodeck-unlock 2> /tmp/unlock.log || fail "zerodeck-unlock exited $?"
+: > /tmp/unlocked
+log "unlocked"
+
+# Stop the background workers, and wait for them, before their children:
+# a worker killed mid-step could otherwise start a DHCP client after it.
+stop_worker() {
+	[ -n "$1" ] || return 0
+	kill "$1" 2>/dev/null
+	wait "$1" 2>/dev/null
+}
+: > /tmp/flush.stop
+[ -n "$FLUSHER" ] && wait "$FLUSHER" 2>/dev/null
+stop_worker "$GADGET"
+stop_worker "$WIRED"
+killall udhcpc udhcpd 2>/dev/null
+usleep 200000
+flush_log final
+
+# Leave the gadget bound for the system to adopt (S05usb-gadget restarts
+# its DHCP server); hand wired links back clean for zerodeck-net.
+for n in /sys/class/net/*; do
+	n=${n##*/}
+	case "$n" in lo | usb* | wlan*) continue ;; esac
+	ip addr flush dev "$n" 2>/dev/null
+	ip link set "$n" down 2>/dev/null
+done
+
+mount -t ext4 -o rw,noatime /dev/mapper/root /newroot || fail "cannot mount the root filesystem"
+[ -x /newroot/sbin/init ] || fail "no /sbin/init on the root filesystem"
+mount --move /dev /newroot/dev
+umount /sys/kernel/config 2>/dev/null || umount -l /sys/kernel/config 2>/dev/null
+umount /sys /proc
+exec switch_root /newroot /sbin/init

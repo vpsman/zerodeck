@@ -1,0 +1,14 @@
+config BR2_PACKAGE_M5STACK_CARDPUTERZERO_DRIVERS
+	bool "m5stack-cardputerzero-drivers"
+	depends on BR2_LINUX_KERNEL
+	help
+	  M5Stack's out-of-tree kernel drivers and device tree overlays
+	  for the CardputerZero: M5IOE1 I/O expander, TCA8418 keyboard
+	  with Shift/Fn/Sym layers, ST7789V3 LCD and PWM backlight,
+	  ES8389 audio, BQ27220 battery gauge, BMI270/BMM150 IMU, power
+	  switch handling and the SPI CS2 forwarder.
+
+	  https://github.com/m5stack/m5stack-linux-dtoverlays
+
+comment "m5stack-cardputerzero-drivers needs a Linux kernel"
+	depends on !BR2_LINUX_KERNEL

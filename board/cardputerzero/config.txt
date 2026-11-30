@@ -1,0 +1,51 @@
+# zerodeck boot configuration for the M5Stack CardputerZero (Raspberry Pi CM0)
+# Reference: https://www.raspberrypi.com/documentation/computers/config_txt.html
+# Overlay set matches M5Stack's CardputerZero OS (hardware V0.5+).
+
+start_file=start.elf
+fixup_file=fixup.dat
+kernel=Image
+# The initramfs unlocks the encrypted card (zerodeck-unlock).
+initramfs initrd.img followkernel
+arm_64bit=1
+arm_boost=1
+disable_overscan=1
+gpu_mem=64
+
+# No serial console on the EXT header (the USB gadget has one): enabling the
+# mini UART would pin the GPU core clock down, which HDMI and video decode
+# want. Bluetooth keeps the PL011, whose clock is stable (on the mini UART
+# it lost frames: "Reading local name failed").
+enable_uart=0
+
+# Buses used by the on-board peripherals
+dtparam=i2c_arm=on
+dtparam=i2s=on
+dtparam=spi=on
+dtparam=audio=off
+
+# HDMI output (the LCD is a separate DRM device)
+dtoverlay=vc4-kms-v3d,cma-64
+max_framebuffers=2
+disable_fw_kms_setup=1
+
+# USB OTG on the right-hand USB-C port
+dtoverlay=dwc2
+
+# Hardware watchdog: a hung trial boot resets back to the committed slot
+dtparam=watchdog=on
+
+# Board: M5IOE1 expander, LCD + backlight, keyboard, audio, RTC, power switch
+dtoverlay=cardputerzero-v5-overlay
+# Battery gauge
+dtoverlay=bq27220_v5
+# IMU (BMI270 + BMM150 magnetometer)
+dtoverlay=bmi270_bmm150_overlay
+
+# IR (TX on G12, RX on G13)
+dtoverlay=gpio-ir,gpio_pin=13,gpio_pull=up
+dtoverlay=gpio-ir-tx,gpio_pin=12
+
+# Built-in CSI camera on camera-equipped units
+camera_auto_detect=0
+dtoverlay=imx219

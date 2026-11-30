@@ -1,0 +1,4 @@
+source "$BR2_EXTERNAL_ZERODECK_PATH/package/amneziawg-module/Config.in"
+source "$BR2_EXTERNAL_ZERODECK_PATH/package/amneziawg-tools/Config.in"
+source "$BR2_EXTERNAL_ZERODECK_PATH/package/m5stack-cardputerzero-drivers/Config.in"
+source "$BR2_EXTERNAL_ZERODECK_PATH/package/zerodeck-rust/Config.in"

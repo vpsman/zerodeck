@@ -1,0 +1,28 @@
+[package]
+name = "zerodeck-desk"
+default-run = "zerodeck-desk"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version = "1.97"
+
+[features]
+zbar = ["dep:rustfft"]
+
+[dependencies]
+terminal = { path = "../terminal" }
+ui = { path = "../ui" }
+linux-display = { path = "../linux-display" }
+input = { path = "../input" }
+libc = "0.2"
+embedded-graphics = "=0.8.2"
+desk-lock = { path = "../desk-lock" }
+zerodeck-stream = { path = "../zerodeck-stream" }
+serde_json = "1"
+rqrr = { version = "0.11.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rustfft = { version = "6", optional = true }
+
+[build-dependencies]
+cc = "1.12.0"

@@ -1,0 +1,10 @@
+[package]
+name = "zerodeck-vpn"
+version = "0.1.0"
+description = "WireGuard and AmneziaWG connections for zerodeck, one interface per server"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2.191"

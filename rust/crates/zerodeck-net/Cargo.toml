@@ -1,0 +1,10 @@
+[package]
+name = "zerodeck-net"
+version = "0.1.0"
+description = "Wired networking for zerodeck: DHCP on any Ethernet as its cable connects, or static settings"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"

@@ -1,0 +1,268 @@
+//! `zerodeck-net`: wired networking. Every Ethernet interface (the board's
+//! SR9900A behind the USB hub, USB adapters) is brought up as it appears and
+//! configured while its cable is connected: DHCP by default, or static
+//! settings from /data/zerodeck/network. Wi-Fi (S41wifi) and the USB gadget
+//! link (S05usb-gadget) are left alone.
+//!
+//! Settings, first match wins: `/data/zerodeck/network/IFNAME`, then
+//! `/data/zerodeck/network/ethernet`. Keys:
+//!
+//! ```text
+//! mode=dhcp            # or static, or off
+//! address=192.0.2.10/24
+//! gateway=192.0.2.1
+//! dns=192.0.2.1 192.0.2.2
+//! ```
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+const CONFIG_DIR: &str = "/data/zerodeck/network";
+const SKIP: &[&str] = &["lo", "usb0"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    Dhcp,
+    Static {
+        address: String,
+        gateway: Option<String>,
+        dns: Vec<String>,
+    },
+    Off,
+}
+
+fn parse(text: &str) -> Mode {
+    let mut kv = HashMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some((k, v)) = line.split_once('=') {
+            kv.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    match kv.get("mode").map(String::as_str) {
+        Some("off") => Mode::Off,
+        Some("static") => match kv.get("address") {
+            Some(a) if !a.is_empty() => Mode::Static {
+                address: a.clone(),
+                gateway: kv.get("gateway").filter(|g| !g.is_empty()).cloned(),
+                dns: kv
+                    .get("dns")
+                    .map(|d| d.split_whitespace().map(str::to_string).collect())
+                    .unwrap_or_default(),
+            },
+            _ => {
+                eprintln!("zerodeck-net: static mode without an address; using DHCP");
+                Mode::Dhcp
+            }
+        },
+        _ => Mode::Dhcp,
+    }
+}
+
+fn mode_for(ifname: &str) -> Mode {
+    for name in [ifname, "ethernet"] {
+        if let Ok(text) = fs::read_to_string(Path::new(CONFIG_DIR).join(name)) {
+            return parse(&text);
+        }
+    }
+    Mode::Dhcp
+}
+
+fn read(path: impl AsRef<Path>) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+}
+
+/// Wired Ethernet: ARP type 1, not wireless, not a bridge or virtual device.
+fn wired(ifname: &str) -> bool {
+    let dir = Path::new("/sys/class/net").join(ifname);
+    !SKIP.contains(&ifname)
+        && read(dir.join("type")).as_deref() == Some("1")
+        && !dir.join("wireless").exists()
+        && !dir.join("phy80211").exists()
+        && !dir.join("bridge").exists()
+        && dir.join("device").exists()
+}
+
+fn carrier(ifname: &str) -> bool {
+    read(format!("/sys/class/net/{ifname}/carrier")).as_deref() == Some("1")
+}
+
+fn run(args: &[&str]) {
+    let _ = Command::new(args[0])
+        .args(&args[1..])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn hostname() -> String {
+    read("/proc/sys/kernel/hostname").unwrap_or_else(|| "zerodeck".into())
+}
+
+struct Link {
+    mode: Mode,
+    dhcp: Option<Child>,
+}
+
+fn configure(ifname: &str, mode: &Mode) -> Option<Child> {
+    eprintln!("zerodeck-net: {ifname} connected ({mode:?})");
+    match mode {
+        Mode::Off => None,
+        Mode::Dhcp => Command::new("udhcpc")
+            .args([
+                "-f",
+                "-i",
+                ifname,
+                "-x",
+                &format!("hostname:{}", hostname()),
+                "-s",
+                "/usr/share/udhcpc/default.script",
+            ])
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|e| eprintln!("zerodeck-net: udhcpc: {e}"))
+            .ok(),
+        Mode::Static {
+            address,
+            gateway,
+            dns,
+        } => {
+            run(&["ip", "addr", "flush", "dev", ifname]);
+            run(&["ip", "addr", "add", address, "dev", ifname]);
+            if let Some(gw) = gateway {
+                run(&[
+                    "ip", "route", "replace", "default", "via", gw, "dev", ifname,
+                ]);
+            }
+            if !dns.is_empty() {
+                let text: String = dns.iter().map(|d| format!("nameserver {d}\n")).collect();
+                let _ = fs::write("/etc/resolv.conf", text);
+            }
+            None
+        }
+    }
+}
+
+fn deconfigure(ifname: &str, link: &mut Link) {
+    eprintln!("zerodeck-net: {ifname} disconnected");
+    if let Some(mut c) = link.dhcp.take() {
+        // SIGTERM makes udhcpc run the script's deconfig (drops the lease's
+        // address and routes).
+        unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+        let _ = c.wait();
+    }
+    run(&["ip", "addr", "flush", "dev", ifname]);
+}
+
+/// A netlink socket that wakes us on any link change.
+fn link_events() -> std::io::Result<i32> {
+    unsafe {
+        let fd = libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            libc::NETLINK_ROUTE,
+        );
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut addr: libc::sockaddr_nl = std::mem::zeroed();
+        addr.nl_family = libc::AF_NETLINK as u16;
+        addr.nl_groups = libc::RTMGRP_LINK as u32;
+        if libc::bind(
+            fd,
+            &addr as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_nl>() as u32,
+        ) < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(fd)
+    }
+}
+
+fn wait(fd: i32, timeout: Duration) {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe {
+        libc::poll(&mut p, 1, timeout.as_millis() as i32);
+        // Drain; the content doesn't matter, we rescan sysfs.
+        let mut buf = [0u8; 8192];
+        while libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) > 0 {}
+    }
+}
+
+fn main() {
+    let events = match link_events() {
+        Ok(fd) => fd,
+        Err(e) => {
+            eprintln!("zerodeck-net: netlink: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut links: HashMap<String, Link> = HashMap::new();
+    loop {
+        let present: Vec<String> = fs::read_dir("/sys/class/net")
+            .map(|d| {
+                d.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .filter(|n| wired(n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Gone, or cable out, or settings changed.
+        for name in links.keys().cloned().collect::<Vec<_>>() {
+            let stale =
+                !present.contains(&name) || !carrier(&name) || links[&name].mode != mode_for(&name);
+            let dead_dhcp = links
+                .get_mut(&name)
+                .and_then(|l| l.dhcp.as_mut())
+                .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+            if stale || dead_dhcp {
+                let mut link = links.remove(&name).unwrap();
+                deconfigure(&name, &mut link);
+            }
+        }
+        for name in &present {
+            // Bring it up so the kernel reports carrier.
+            if read(format!("/sys/class/net/{name}/operstate")).as_deref() == Some("down")
+                && !links.contains_key(name)
+            {
+                run(&["ip", "link", "set", name, "up"]);
+            }
+            if carrier(name) && !links.contains_key(name) {
+                let mode = mode_for(name);
+                let dhcp = configure(name, &mode);
+                links.insert(name.clone(), Link { mode, dhcp });
+            }
+        }
+        // Netlink wakes us on changes; the timeout also picks up settings edits.
+        wait(events, Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_settings() {
+        assert_eq!(parse(""), Mode::Dhcp);
+        assert_eq!(parse("mode=off\n"), Mode::Off);
+        assert_eq!(
+            parse(
+                "mode=static # fixed\naddress=192.0.2.10/24\ngateway=192.0.2.1\ndns=192.0.2.1 192.0.2.2\n"
+            ),
+            Mode::Static {
+                address: "192.0.2.10/24".into(),
+                gateway: Some("192.0.2.1".into()),
+                dns: vec!["192.0.2.1".into(), "192.0.2.2".into()]
+            }
+        );
+        assert_eq!(parse("mode=static\n"), Mode::Dhcp);
+    }
+}

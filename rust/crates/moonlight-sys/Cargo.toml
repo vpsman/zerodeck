@@ -1,0 +1,16 @@
+[package]
+name = "moonlight-sys"
+version = "0.1.0"
+description = "Bindings to moonlight-common-c (the Moonlight streaming protocol), built for the device"
+edition.workspace = true
+# moonlight-common-c is GPL-3.0; binaries linking it are GPL-3.0.
+license = "GPL-3.0-or-later"
+publish.workspace = true
+links = "moonlight-common-c"
+build = "build.rs"
+
+[dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"

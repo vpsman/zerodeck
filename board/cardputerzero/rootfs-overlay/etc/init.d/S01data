@@ -1,0 +1,38 @@
+#!/bin/sh
+# Lay out the persistent data partition (mounted from fstab before rcS).
+# A full flash gives an empty one; dropbear needs its key directory to exist.
+
+# The parents (/data, /var/lib) always exist; -p only makes these idempotent.
+# shellcheck disable=SC2174
+case "$1" in
+start)
+	mountpoint -q /data || echo "S01data: /data is not mounted; using the root filesystem" >&2
+	mkdir -p -m 700 /data/dropbear /data/bluetooth /var/lib/bluetooth
+	if mountpoint -q /data && ! mountpoint -q /var/lib/bluetooth; then
+		mount --bind /data/bluetooth /var/lib/bluetooth || exit 1
+	fi
+	mkdir -p -m 750 /data/log
+	# Homes (/home -> /data/home) survive updates; each user's SSH keys
+	# come from the image (/etc/zerodeck/keys) at every boot.
+	mkdir -p -m 755 /data/home
+	for k in /etc/zerodeck/keys/*; do
+		[ -e "$k" ] || continue
+		u=${k##*/}
+		grep -q "^$u:" /etc/passwd || continue
+		mkdir -p "/data/home/$u/.ssh"
+		cp "$k" "/data/home/$u/.ssh/authorized_keys"
+		chown -R "$u:$u" "/data/home/$u"
+		chmod 700 "/data/home/$u" "/data/home/$u/.ssh"
+		chmod 600 "/data/home/$u/.ssh/authorized_keys"
+	done
+	if [ ! -d /data/home/deck ]; then
+		mkdir -m 700 /data/home/deck && chown deck:deck /data/home/deck || exit 1
+	fi
+	su -s /bin/sh deck -c 'umask 077; mkdir -p /data/home/deck/vpn' || exit 1
+	;;
+stop) ;;
+*)
+	echo "usage: $0 {start|stop}" >&2
+	exit 1
+	;;
+esac

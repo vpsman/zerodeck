@@ -1,0 +1,20 @@
+#!/bin/sh
+# wpa_cli action script: $1 is the interface, $2 CONNECTED or DISCONNECTED.
+PIDFILE=/var/run/udhcpc.$1.pid
+
+stop_dhcp() {
+	[ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
+	rm -f "$PIDFILE"
+	ip addr flush dev "$1" scope global 2>/dev/null
+}
+
+case "$2" in
+CONNECTED)
+	# A new association may be a different network: always start afresh.
+	stop_dhcp "$1"
+	udhcpc -i "$1" -b -R -p "$PIDFILE" -x hostname:"$(hostname)" >/dev/null 2>&1
+	;;
+DISCONNECTED)
+	stop_dhcp "$1"
+	;;
+esac

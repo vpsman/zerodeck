@@ -1,0 +1,30 @@
+From: zerodeck
+Subject: [PATCH] drm/hdmi: report an audio jack only for audio-capable sinks
+
+vc4 polls the connector about every ten seconds. With a connected
+monitor and no EDID, notifying the codec with plugged=true makes it
+parse an empty ELD on every poll. Use the audio capability from the
+just-updated display info. Keep detecting the display for video.
+
+--- a/drivers/gpu/drm/display/drm_hdmi_state_helper.c
++++ b/drivers/gpu/drm/display/drm_hdmi_state_helper.c
+@@ -1159,7 +1159,8 @@ drm_atomic_helper_connector_hdmi_update(struct drm_connector *connector,
+ 
+ 	if (status == connector_status_connected) {
+ 		// TODO: also handle scramber, HDMI sink is now connected.
+-		drm_connector_hdmi_audio_plugged_notify(connector, true);
++		drm_connector_hdmi_audio_plugged_notify(connector,
++						       connector->display_info.has_audio);
+ 		drm_connector_cec_phys_addr_set(connector);
+ 	}
+ }
+--- a/sound/soc/codecs/hdmi-codec.c
++++ b/sound/soc/codecs/hdmi-codec.c
+@@ -976,6 +976,7 @@ static void plugged_cb(struct device *dev, bool plugged)
+ 	} else {
+ 		hdmi_codec_jack_report(hcp, 0);
+ 		memset(hcp->eld, 0, sizeof(hcp->eld));
++		memset(&hcp->eld_parsed, 0, sizeof(hcp->eld_parsed));
+ 	}
+ }
+ 

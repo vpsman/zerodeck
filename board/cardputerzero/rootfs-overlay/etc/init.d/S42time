@@ -1,0 +1,30 @@
+#!/bin/sh
+# Time: the kernel sets the clock from the RX8130 RTC when its driver loads
+# (if the RTC holds a valid time). ntpd keeps it right once a network is up
+# and writes it back to the RTC, so the time survives power-off and boots
+# without a network (TLS needs a sane clock).
+
+PID=/var/run/ntpd.pid
+HOOK=/usr/libexec/zerodeck/ntp-hook
+
+start() {
+	# An RTC that lost its time (or was never set) reads as invalid; the
+	# kernel then leaves the clock at 1970 until ntpd steps it.
+	[ -e /dev/rtc0 ] && hwclock -s -u -f /dev/rtc0 2>/dev/null
+	start-stop-daemon -S -b -m -p "$PID" -x /usr/sbin/ntpd -- -n \
+		-p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org -S "$HOOK"
+}
+
+stop() {
+	start-stop-daemon -K -q -p "$PID"
+	rm -f "$PID"
+	# Keep the RTC current across a clean shutdown too.
+	[ -e /dev/rtc0 ] && hwclock -w -u -f /dev/rtc0 2>/dev/null
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; start ;;
+*) echo "usage: $0 {start|stop|restart}" >&2; exit 1 ;;
+esac

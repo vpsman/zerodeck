@@ -1,0 +1,5 @@
+[target.aarch64-unknown-linux-gnu]
+# The CM0's RP3A0 is a Cortex-A53 without the ARMv8 Cryptography Extension,
+# but LLVM's cortex-a53 assumes it: SHA and AES code would then use
+# instructions this chip traps on (SIGILL).
+rustflags = ["-C", "target-cpu=cortex-a53", "-C", "target-feature=-aes,-sha2,-sha3,-sm4"]

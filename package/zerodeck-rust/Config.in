@@ -1,0 +1,11 @@
+config BR2_PACKAGE_ZERODECK_RUST
+	bool "zerodeck-rust"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_OPUS
+	help
+	  zerodeck's device programs, from the Cargo workspace in rust/:
+	  zerodeck-update (A/B slot updates with tryboot fallback) and
+	  zerodeck-desk (the on-screen desk).

@@ -1,0 +1,23 @@
+#!/bin/sh
+# VPN: bring up the WireGuard / AmneziaWG servers marked for autoconnect
+# (/data/zerodeck/vpn, see zerodeck-vpn). In the background: an endpoint may
+# need DNS, so this waits for a default route first (up to a minute).
+
+case "$1" in
+start)
+	(
+		i=0
+		while ! ip route show default | grep -q . && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+		zerodeck-vpn boot 2>&1 | logger -t zerodeck-vpn
+	) &
+	;;
+stop)
+	for n in $(zerodeck-vpn list 2>/dev/null | awk '$2 == "up" {print $1}'); do
+		zerodeck-vpn down "$n" >/dev/null 2>&1
+	done
+	;;
+*)
+	echo "usage: $0 {start|stop}" >&2
+	exit 1
+	;;
+esac

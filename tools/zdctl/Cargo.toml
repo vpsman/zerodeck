@@ -1,0 +1,9 @@
+[package]
+name = "zdctl"
+version = "0.1.0"
+description = "Host-side tool for flashing, updating and testing a zerodeck device over USB"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]

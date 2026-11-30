@@ -1,0 +1,3 @@
+# Let the onboard Ethernet adapter wake on traffic or a link change. When it
+# suspends, the idle hub can suspend too and dwc2 can stop its microframe IRQs.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", ATTR{power/autosuspend_delay_ms}="200", ATTR{power/control}="auto"

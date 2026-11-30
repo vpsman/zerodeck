@@ -1,0 +1,76 @@
+name: checks
+
+# Fast checks for every pull request and push: formatting, lints and tests
+# for the Rust code (workspace and zdctl), and shellcheck. The full image
+# build is in build.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Buildroot builds the device code with this rustc (BR2_PACKAGE_HOST_RUSTC).
+  RUST_VERSION: 1.97.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+            tools/zdctl/target
+          key: cargo-${{ env.RUST_VERSION }}-${{ hashFiles('rust/Cargo.lock', 'tools/zdctl/Cargo.lock') }}
+          restore-keys: cargo-${{ env.RUST_VERSION }}-
+
+      - name: Workspace
+        working-directory: rust
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+      - name: zdctl
+        working-directory: tools/zdctl
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: shellcheck
+        run: |
+          # Every tracked sh/bash script outside the submodules.
+          git ls-files -z | while IFS= read -r -d '' f; do
+            [ -f "$f" ] && head -c 64 "$f" | grep -qE '^#!.*(/sh|bash)' && printf '%s\0' "$f"
+          done | xargs -0 shellcheck -S warning

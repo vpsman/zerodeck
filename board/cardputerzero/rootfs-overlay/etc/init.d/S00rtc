@@ -1,0 +1,17 @@
+#!/bin/sh
+# Set the clock from the RX8130 RTC before anything logs (syslog starts in
+# S01); otherwise early log lines read 1970 until udev loads the driver.
+
+case "$1" in
+start)
+	modprobe rtc_ds1307 2>/dev/null
+	i=0
+	while [ ! -e /dev/rtc0 ] && [ $i -lt 20 ]; do usleep 100000; i=$((i + 1)); done
+	[ -e /dev/rtc0 ] && hwclock -s -u -f /dev/rtc0 2>/dev/null
+	;;
+stop) ;;
+*)
+	echo "usage: $0 {start|stop}" >&2
+	exit 1
+	;;
+esac

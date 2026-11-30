@@ -1,0 +1,50 @@
+From: zerodeck
+Subject: [PATCH] cardputerzero-audio: select the inputs after the codec probes
+
+The card's probe callback runs before the ES8389's controls are added, so
+looking up "PGAL Select" and "PGAR Select" for the initial jack state
+fails with -ENOENT at every boot and the ADC stays on the differential
+inputs instead of the internal microphone. Apply the initial selection
+from late_probe, when every component has been probed. Jack events after
+boot already worked.
+
+--- a/modules/CardputerZero/cardputerzero-audio.c
++++ b/modules/CardputerZero/cardputerzero-audio.c
+@@ -506,7 +506,6 @@
+ 	ret = cardputerzero_set_hp_mute_pins(cz, !hp_inserted);
+ 	if (ret)
+ 		goto err_unregister_hp_notifier;
+-	cardputerzero_apply_controls(cz, hp_inserted);
+ 
+ 	ret = simple_util_init_mic(card, &priv->mic_jack, PREFIX);
+ 	if (ret < 0)
+@@ -523,6 +522,21 @@
+ 	return ret;
+ }
+ 
++/*
++ * card->probe runs before the codec's controls exist, so the input
++ * selection for the initial jack state is applied here, once every
++ * component has been probed.
++ */
++static int cardputerzero_soc_late_probe(struct snd_soc_card *card)
++{
++	struct simple_util_priv *priv = snd_soc_card_get_drvdata(card);
++	struct cardputerzero_audio *cz = cardputerzero_from_priv(priv);
++
++	cardputerzero_apply_controls(cz,
++		priv->hp_jack.jack.status & SND_JACK_HEADPHONE);
++	return 0;
++}
++
+ static int cardputerzero_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -541,6 +555,7 @@
+ 	card->owner = THIS_MODULE;
+ 	card->dev = dev;
+ 	card->probe = cardputerzero_soc_probe;
++	card->late_probe = cardputerzero_soc_late_probe;
+ 	card->driver_name = "cardputerzero-audio";
+ 	card->fully_routed = of_property_read_bool(dev->of_node,
+ 						   PREFIX "fully-routed");

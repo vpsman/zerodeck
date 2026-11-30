@@ -1,0 +1,75 @@
+#!/bin/sh
+# Run on the environment with the deck public key on stdin.
+#
+# The key's authorized_keys line: the forced command allows only `pair`;
+# `-L` only to 127.0.0.1:3773; `-R` blocked by permitlisten on port 1; no
+# PTY, agent or X11 forwarding. Port forwarding needs no session, so the
+# forced command alone doesn't limit it. permitlisten names port 1 rather
+# than "none" because OpenSSH rejects permitlisten="none" in authorized_keys
+# and then ignores the whole line; one entry denies every other -R, and port
+# 1 can't be bound by a non-root account where unprivileged ports start
+# above 1, which is checked below.
+set -eu
+umask 077
+gate="$HOME/.local/bin/codedeck-gate"
+t3=${1:?give the absolute path to t3}
+case "$t3" in /*) ;; *) exit 2 ;; esac
+case "$gate$t3" in *[!a-zA-Z0-9_./-]*) echo 'unsupported executable path' >&2; exit 2 ;; esac
+[ -x "$t3" ]
+read -r algorithm blob _
+[ "$algorithm" = "ssh-ed25519" ] && [ -n "$blob" ] || exit 2
+case "$blob" in *[!A-Za-z0-9+/=]*) exit 2 ;; esac
+
+# permitlisten="127.0.0.1:1" only blocks -R if the account can't bind port 1.
+if [ "$(id -u)" -eq 0 ]; then
+    echo 'refusing to install for root: sshd binds -R forwards as the account, and root can bind port 1' >&2
+    exit 2
+fi
+start=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || true)
+case "$start" in '' | *[!0-9]*) start=1024 ;; esac
+if [ "$start" -le 1 ]; then
+    echo "refusing to install: net.ipv4.ip_unprivileged_port_start is $start, so any account can bind port 1 and permitlisten would not block -R" >&2
+    exit 2
+fi
+
+mkdir -p "$HOME/.local/bin" "$HOME/.ssh"
+auth="$HOME/.ssh/authorized_keys"
+exec 9>"$HOME/.ssh/codedeck-install.lock"
+flock -x 9
+src=$(dirname "$0")/codedeck-gate
+# Earlier published gates, replaced in place: the first granted access:write.
+previous_gates="e44602c7881c618e7b9483b18a1afe49269e452ef932a3fba5fe07f6986d2a65"
+if [ -e "$gate" ] && ! cmp -s "$src" "$gate"; then
+    old_sum=$(sha256sum "$gate" | cut -d' ' -f1)
+    case " $previous_gates " in
+    *" $old_sum "*) ;;
+    *) echo "existing gate differs" >&2; exit 1 ;;
+    esac
+fi
+install -m 700 "$src" "$gate"
+entry="command=\"$gate $t3\",no-user-rc,no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"127.0.0.1:3773\",permitlisten=\"127.0.0.1:1\" $algorithm $blob codedeck"
+# The line published before permitlisten was added; upgraded in place.
+old="command=\"$gate $t3\",no-user-rc,no-pty,no-agent-forwarding,no-X11-forwarding,permitopen=\"127.0.0.1:3773\" $algorithm $blob codedeck"
+upgrade=
+if [ -e "$auth" ]; then
+    grep -Fqx "$entry" "$auth" && exit 0
+    if grep -F " $blob" "$auth" | grep -Fvqx "$old"; then
+        echo 'existing key has different restrictions' >&2
+        exit 1
+    fi
+    grep -Fqx "$old" "$auth" && upgrade=1
+    backup=$(mktemp "$auth.codedeck-backup.XXXXXX")
+    cp -p "$auth" "$backup"
+fi
+temp=$(mktemp "$auth.XXXXXX")
+trap 'rm -f "$temp"' EXIT
+if [ -n "$upgrade" ]; then
+    OLD="$old" NEW="$entry" awk '$0 == ENVIRON["OLD"] { print ENVIRON["NEW"]; next } { print }' "$auth" > "$temp"
+else
+    if [ -f "$auth" ]; then
+        cat "$auth" > "$temp"
+        if [ -s "$auth" ] && [ "$(tail -c 1 "$auth" | wc -l)" -eq 0 ]; then printf '\n' >> "$temp"; fi
+    fi
+    printf '%s\n' "$entry" >> "$temp"
+fi
+mv "$temp" "$auth"

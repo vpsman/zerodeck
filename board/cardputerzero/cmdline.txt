@@ -1,0 +1,1 @@
+root=/dev/mapper/root zerodeck.root=/dev/mmcblk0p2 video=simplefb:off fbcon=map:0 fbcon=font:VGA8x16 logo.nologo panic=10

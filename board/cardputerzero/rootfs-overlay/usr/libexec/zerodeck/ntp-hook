@@ -1,0 +1,7 @@
+#!/bin/sh
+# busybox ntpd -S hook: $1 is "step", "stratum", "unsync" or "periodic".
+# Once the clock is synced (or was stepped), save it to the RTC.
+case "$1" in
+step | stratum | periodic) hwclock -w -u -f /dev/rtc0 2>/dev/null ;;
+esac
+exit 0

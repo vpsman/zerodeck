@@ -1,0 +1,23 @@
+#!/bin/sh
+# Firewall: /etc/nftables.conf, then any debug openings in /etc/nftables.d
+# (test images). S04: before the USB gadget (S05) or any other network.
+
+start() {
+	if ! nft -f /etc/nftables.conf; then
+		echo "firewall: /etc/nftables.conf failed to load" > /dev/kmsg
+		return 1
+	fi
+	for f in /etc/nftables.d/*.nft; do
+		[ -e "$f" ] || continue
+		nft -f "$f" || echo "firewall: $f failed to load" > /dev/kmsg
+	done
+}
+
+case "$1" in
+start | restart | reload) start ;;
+stop) ;;
+*)
+	echo "usage: $0 {start|stop|restart}" >&2
+	exit 1
+	;;
+esac

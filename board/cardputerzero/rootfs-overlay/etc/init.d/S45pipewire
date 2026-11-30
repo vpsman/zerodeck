@@ -1,0 +1,39 @@
+#!/bin/sh
+# Audio: PipeWire with WirePlumber, system-wide (the desk and its apps run
+# as root), socket in /run/pipewire. ALSA's default device goes through it
+# (/etc/asound.conf), so every app shares the current output: the speaker or
+# 3.5 mm jack (switched in the kernel on plug-in), or a Bluetooth headset,
+# which WirePlumber makes the default as it connects.
+
+export XDG_STATE_HOME=/data/zerodeck/audio-state
+export XDG_RUNTIME_DIR=/run/pipewire
+export PIPEWIRE_RUNTIME_DIR=/run/pipewire
+
+start() {
+	# shellcheck disable=SC2174 # /run exists; -p only makes this idempotent.
+	mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+	start-stop-daemon -S -b -m -p /var/run/pipewire.pid -x /usr/bin/pipewire
+	i=0
+	while [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ $i -lt 50 ]; do usleep 100000; i=$((i + 1)); done
+	rm -f "$XDG_RUNTIME_DIR/hdmi-audio"
+	start-stop-daemon -S -b -m -p /var/run/hdmi-audio.pid -x /usr/bin/zerodeck-hdmi-audio
+	start-stop-daemon -S -b -m -p /var/run/wireplumber.pid -x /usr/bin/wireplumber
+	# The codec at 0 dB; volume is PipeWire's (see /etc/wireplumber).
+	amixer -q -c ES8389Audio sset DACL 191 2>/dev/null
+	amixer -q -c ES8389Audio sset DACR 191 2>/dev/null
+}
+
+stop() {
+	start-stop-daemon -K -q -p /var/run/hdmi-audio.pid
+	rm -f /var/run/hdmi-audio.pid
+	start-stop-daemon -K -q -p /var/run/wireplumber.pid
+	start-stop-daemon -K -q -p /var/run/pipewire.pid
+	rm -f /var/run/wireplumber.pid /var/run/pipewire.pid
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "usage: $0 {start|stop|restart}" >&2; exit 1 ;;
+esac

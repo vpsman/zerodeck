@@ -1,0 +1,17 @@
+From: zerodeck
+Subject: [PATCH] cardputerzero-v5-overlay: enable keyboard autorepeat
+
+Without keypad,autorepeat the tca8418 driver never sets EV_REP, so held
+keys (Backspace, arrows) send one press only. With it, the input core
+repeats held keys; userspace tunes the delay and rate with EVIOCSREP.
+
+--- a/modules/CardputerZero/cardputerzero-v5-overlay.dts	2026-11-30 14:07:45.631303996 +0000
++++ b/modules/CardputerZero/cardputerzero-v5-overlay.dts	2026-11-30 14:07:45.639304066 +0000
+@@ -96,6 +96,7 @@
+                     
+                 keypad,num-rows = <5>;
+                 keypad,num-columns = <10>;
++                keypad,autorepeat;
+ 
+                 rest-gpios      = <&m5ioe1 2 1>;
+ 

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Wired networking: zerodeck-net brings up every Ethernet interface as it
+# appears (the board's, behind the USB hub in Host mode, or a USB adapter)
+# and runs DHCP while its cable is in; /data/zerodeck/network overrides.
+
+PID=/var/run/zerodeck-net.pid
+
+case "$1" in
+start)
+	start-stop-daemon -S -b -m -p "$PID" -x /usr/bin/zerodeck-net
+	;;
+stop)
+	start-stop-daemon -K -q -p "$PID"
+	rm -f "$PID"
+	;;
+restart)
+	"$0" stop
+	"$0" start
+	;;
+*)
+	echo "usage: $0 {start|stop|restart}" >&2
+	exit 1
+	;;
+esac

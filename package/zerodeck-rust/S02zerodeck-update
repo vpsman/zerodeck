@@ -1,0 +1,11 @@
+#!/bin/sh
+# After a tryboot into a new slot, reboot back to the committed slot unless
+# the new one is committed in time (zerodeck-update commit).
+
+case "$1" in
+start)
+	start-stop-daemon -S -b -x /usr/bin/zerodeck-update -- guard 300
+	;;
+stop) ;;
+*) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;
+esac

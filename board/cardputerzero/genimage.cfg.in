@@ -1,0 +1,52 @@
+# A/B layout. p1: firmware + one directory per slot (a/, b/); config.txt
+# selects the committed slot with os_prefix=, tryboot.txt the candidate.
+# p2/p3: root filesystems for slots a and b. p4: data, kept across
+# updates and reflashes of the slots (SSH host keys; later user data).
+
+image boot.vfat {
+	vfat {
+		label = "ZERODECK"
+		files = {
+#BOOT_FILES#
+		}
+	}
+
+	size = 256M
+}
+
+image data.ext4 {
+	empty = true
+	ext4 {
+		label = "data"
+		use-mke2fs = true
+	}
+	size = 64M
+}
+
+image sdcard.img {
+	hdimage {
+	}
+
+	partition boot {
+		partition-type = 0xC
+		bootable = "true"
+		image = "boot.vfat"
+		offset = 4M
+	}
+
+	partition rootfs-a {
+		partition-type = 0x83
+		image = "rootfs.ext4"
+		size = 384M
+	}
+
+	partition rootfs-b {
+		partition-type = 0x83
+		size = 384M
+	}
+
+	partition data {
+		partition-type = 0x83
+		image = "data.ext4"
+	}
+}

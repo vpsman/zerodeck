@@ -1,0 +1,9 @@
+config BR2_PACKAGE_AMNEZIAWG_MODULE
+	bool "amneziawg-module"
+	depends on BR2_LINUX_KERNEL
+	help
+	  AmneziaWG kernel module: WireGuard with optional traffic
+	  obfuscation. With no obfuscation settings an interface speaks
+	  plain WireGuard, so it serves both kinds of server.
+
+	  https://github.com/amnezia-vpn/amneziawg-linux-kernel-module

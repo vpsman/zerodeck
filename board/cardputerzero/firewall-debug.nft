@@ -1,0 +1,3 @@
+# Test images only (installed by post-build when local/authorized_keys
+# exists): the openings for debugging and testing. Release images have none.
+add rule inet filter input tcp dport 22 accept comment "debug: ssh"

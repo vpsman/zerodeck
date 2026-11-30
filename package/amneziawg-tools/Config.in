@@ -1,0 +1,8 @@
+config BR2_PACKAGE_AMNEZIAWG_TOOLS
+	bool "amneziawg-tools"
+	help
+	  awg, the configuration tool for AmneziaWG (and plain WireGuard)
+	  interfaces. awg-quick (a bash script) is not installed; zerodeck
+	  brings interfaces up itself (zerodeck-vpn).
+
+	  https://github.com/amnezia-vpn/amneziawg-tools

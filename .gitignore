@@ -1,0 +1,9 @@
+/output/
+/dl/
+/.ccache/
+*.img
+*.img.xz
+/build.log
+/local/
+/rust/target/
+/tools/zdctl/target/

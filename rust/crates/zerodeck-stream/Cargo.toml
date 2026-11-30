@@ -1,0 +1,24 @@
+[package]
+name = "zerodeck-stream"
+version = "0.1.0"
+description = "zerodeck's Moonlight client: pair with hosts, stream to HDMI and the LCD"
+edition.workspace = true
+# Links moonlight-common-c (GPL-3.0).
+license = "GPL-3.0-or-later"
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+moonlight-sys = { path = "../moonlight-sys" }
+
+# OpenSSL (pairing, the HTTPS API) is only linked on the device; the host
+# has no OpenSSL headers, and builds there only for tests of the pure parts.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+input = { path = "../input" }
+alsa = "0.12.1"
+evdev = "=0.13.2"
+openssl = "0.10"
+desk-lock = { path = "../desk-lock" }
+ui = { path = "../ui" }
+linux-display = { path = "../linux-display" }
+embedded-graphics = "=0.8.2"

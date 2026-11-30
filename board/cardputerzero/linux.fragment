@@ -1,0 +1,45 @@
+# Kernel options for the CardputerZero, on top of bcm2711_defconfig.
+# Board drivers come from M5Stack's out-of-tree modules
+# (package/m5stack-cardputerzero-drivers); this fragment makes sure the
+# in-tree helpers they rely on are built, and turns off in-tree drivers that
+# would compete for the same devices or module names.
+
+# LCD: panel-mipi-dbi-m (M5Stack) uses the MIPI DBI and DMA fbdev helpers.
+CONFIG_DRM_PANEL_MIPI_DBI=m
+CONFIG_FB_TFT=m
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_PWM=y
+
+# Keyboard / expander
+CONFIG_INPUT_MATRIXKMAP=y
+CONFIG_REGMAP_I2C=y
+CONFIG_GPIOLIB=y
+
+# Audio: M5Stack's es8389 + simple-amplifier + cardputerzero-audio machine driver
+CONFIG_SND_SIMPLE_CARD=m
+CONFIG_SND_SOC_I2C_AND_SPI=m
+# CONFIG_SND_SOC_SIMPLE_AMPLIFIER is not set
+# CONFIG_SND_SOC_ES8389 is not set
+
+# Battery and IMU: M5Stack ships patched copies under the same module names.
+CONFIG_POWER_SUPPLY=y
+# CONFIG_BATTERY_BQ27XXX is not set
+CONFIG_IIO=m
+CONFIG_IIO_BUFFER=y
+CONFIG_IIO_TRIGGERED_BUFFER=m
+# CONFIG_BMI270 is not set
+# CONFIG_BMC150_MAGN is not set
+
+# RX8130CE RTC (rtc-ds1307)
+CONFIG_RTC_DRV_DS1307=m
+
+# Power switch handling (powerfail_suo uses magic SysRq S-U-O)
+CONFIG_MAGIC_SYSRQ=y
+
+# IR transmitter / receiver
+CONFIG_IR_GPIO_CIR=m
+CONFIG_IR_GPIO_TX=m
+
+# SR9900A USB Ethernet behind the GL852G hub
+CONFIG_USB_NET_SR9700=m
+CONFIG_USB_NET_SR9800=m

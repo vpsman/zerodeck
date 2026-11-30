@@ -1,0 +1,79 @@
+# Audio
+
+The desk, CodeDeck and Moonlight play through ALSA default into the
+system PipeWire server. WirePlumber remembers default nodes and software
+volume in /data/zerodeck/audio-state. BlueZ keeps pairing keys in
+/data/bluetooth. The ES8389 switches its speaker and jack in the kernel.
+In Audio output, press Enter on a headset’s profile row to cycle through
+Music, Headset and Automatic. Each headset remembers its own choice.
+Music (the default) uses stereo A2DP and hides the headset mic. Headset
+uses HFP for calls and exposes the mic. Automatic exposes the mic but
+keeps A2DP playback until an app records from it, then restores stereo
+after capture stops. After repeated controller stalls during a call, the
+watchdog selects Music for the affected headset. “Music (call failed)”
+lets you retry Headset with Enter. The row shows the active profile and codec.
+
+The CM0 uses the Type 1YN Bluetooth firmware revision 0071.0017 and CVSD
+for headset calls. The board-specific firmware filename lets the kernel
+load it on each UART reset. [Murata firmware source](https://github.com/murata-wireless/cyw-bt-patch/blob/b7224044a019cf022027dc0903058cf2551d80ec/CYW4343A2_001.003.016.0071.0017.1YN.hcd)
+
+USB devices need the USB switch at Host. The controller stays on the
+generic dwc2 driver, which the USB link at Slave needs, and that driver
+handles USB audio poorly on this chip: some USB headsets crackle or reset.
+Prefer Bluetooth or the 3.5 mm jack.
+
+In Host mode, the USB-A and left USB-C ports accept class-compliant USB
+headsets, microphones and DACs. Automatic output and Automatic input each
+prefer the most recently connected USB or Bluetooth card with an available
+endpoint in that direction. A microphone-only device leaves playback alone.
+Choose a device in either menu to remember it across reconnects. Choose
+Automatic in that menu to clear the preference. USB cards use the normal
+ALSA hardware mixer when available. Only the ES8389 forces software volume.
+
+Settings → Microphone sends the selected input as 48 kHz mono 16-bit PCM.
+VBAN uses outbound UDP. Allow incoming UDP on the receiver from the
+handheld on the selected port. GameStream carries playback separately.
+An explicit host receives audio while VBAN send is on, including outside
+Moonlight. A blank host follows the active stream. Turn VBAN send off to
+stop capture. The settings survive updates in /data/zerodeck/vban.conf.
+
+## Linux host
+
+Install the PipeWire VBAN receive module supplied by your distribution.
+Create ~/.config/pipewire/pipewire.conf.d/zerodeck-mic.conf with the
+following content. Replace 0.0.0.0 with the receiver's LAN address to
+listen on one interface. Match the port and stream name set on the desk.
+
+```
+context.modules = [
+  { name = libpipewire-module-vban-recv
+    args = {
+      source.ip = "0.0.0.0"
+      source.port = 6980
+      stream.rules = [
+        { matches = [ { sess.name = "zerodeck" } ]
+          actions = { create-stream = {
+            stream.props = {
+              media.class = "Audio/Source"
+              node.name = "zerodeck-mic"
+              node.description = "zerodeck microphone"
+            }
+          } }
+        }
+      ]
+    }
+  }
+]
+```
+
+Run `systemctl --user restart pipewire`. Start the sender, then select
+zerodeck microphone as the recording input in your application.
+
+## Windows host
+
+Open VBAN in Voicemeeter Banana and turn VBAN on. Enable an Incoming
+Stream with the handheld's source IP, stream name zerodeck and port 6980.
+Assign it to an unused input strip and enable B1 on that strip. Select
+Voicemeeter Out B1 as the application's recording device. The receive
+indicator should turn green when packets arrive.
+[Voicemeeter Banana manual](https://vb-audio.com/Voicemeeter/VoicemeeterBanana_UserManual.pdf)

@@ -1,0 +1,87 @@
+Subject: [PATCH] bluez: select call mode and expose the capture loopback per headset
+
+--- a/src/scripts/monitors/bluez.lua
++++ b/src/scripts/monitors/bluez.lua
+@@ -485,11 +485,33 @@
+   end
+ 
+   if has_headset_profile then
++    local modes = Settings.get_object ("zerodeck.bluetooth.profiles")
++    local mode = modes[props["device.name"]] or "music"
++    if mode ~= "automatic" then
++      local prefix = mode == "headset" and "^headset%-head%-unit" or "^a2dp%-sink"
++      local best, active
++      for p in dev:iterate_params ("EnumProfile") do
++        local profile = cutils.parseParam (p, "EnumProfile")
++        if profile and profile.available ~= "no" and profile.name:match (prefix)
++            and (not best or profile.priority > best.priority) then
++          best = profile
++        end
++      end
++      for p in dev:iterate_params ("Profile") do
++        active = cutils.parseParam (p, "Profile")
++        break
++      end
++      if active and best and active.index ~= best.index then
++        dev:set_param ("Profile", Pod.Object {
++          "Spa:Pod:Object:Param:Profile", "Profile", index = best.index, save = false
++        })
++      end
++    end
+     -- Always create the source loopback device if autoswitch is enabled.
+     -- Otherwise, only create the source loopback device if the current profile
+     -- is headset, and destroy the source loopback deivce if the current profile
+     -- is A2DP.
+-    if Settings.get_boolean ("bluetooth.autoswitch-to-headset-profile") then
++    if mode == "automatic" and Settings.get_boolean ("bluetooth.autoswitch-to-headset-profile") then
+       -- Create source loopback
+       local source_loopback = spa_device:get_managed_object (LOOPBACK_SOURCE_ID)
+       if source_loopback == nil and has_headset_profile then
+@@ -569,6 +591,7 @@
+   end
+ end
+ 
++Settings.subscribe ("zerodeck.bluetooth.profiles", evaluateAutoswitch)
+ Settings.subscribe ("bluetooth.autoswitch-to-headset-profile", function ()
+   evaluateAutoswitch ()
+ end)
+--- a/src/scripts/device/autoswitch-bluetooth-profile.lua
++++ b/src/scripts/device/autoswitch-bluetooth-profile.lua
+@@ -145,6 +145,10 @@
+   return found_profile
+ end
+ 
++local function automatic (device)
++  return Settings.get_object ("zerodeck.bluetooth.profiles")[device.properties["device.name"]] == "automatic"
++end
++
+ function switchDeviceToHeadsetProfile (dev_id, device_om)
+   -- Find the actual device
+   local device = device_om:lookup {
+@@ -154,6 +158,8 @@
+     log:info ("Device with id " .. tostring(dev_id).. " not found")
+     return
+   end
++
++  if not automatic (device) then return end
+ 
+   -- Do not switch if the current profile is already a headset profile
+   local cur_profile = getCurrentProfile (device)
+@@ -204,6 +210,8 @@
+     log:info ("Device with id " .. tostring(dev_id).. " not found")
+     return
+   end
++
++  if not automatic (device) then return end
+ 
+   -- Do not restore if the current profile is already a non-headset profile
+   local cur_profile = getCurrentProfile (device)
+@@ -624,3 +636,8 @@
+   evaluateAutoswitch ()
+ end)
+ evaluateAutoswitch ()
++
++Settings.subscribe ("zerodeck.bluetooth.profiles", function ()
++  local source = Plugin.find ("standard-event-source")
++  source:call ("push-event", "evaluate-bluetooth-profiles", nil, nil)
++end)
