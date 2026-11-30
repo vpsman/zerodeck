@@ -207,8 +207,17 @@ pub fn forward(
     let mut dimmed = false;
     let mut blanked = false;
     let mut last_scan = Instant::now() - Duration::from_secs(10);
+    // Idle lock and sleep count from the later of the last input and the
+    // last moment video went to HDMI: a stream being watched on a monitor
+    // keeps Wi-Fi and the VPN up. The LCD still dims and blanks.
+    let mut lock_from = last;
     while !stop.load(Ordering::Relaxed) {
-        if let Some(sleep) = ui::device::idle_lock(&settings, last) {
+        if crate::video::ON_HDMI.load(Ordering::Relaxed) {
+            lock_from = Instant::now();
+        } else if last > lock_from {
+            lock_from = last;
+        }
+        if let Some(sleep) = ui::device::idle_lock(&settings, lock_from) {
             release_all(mods);
             return Some((sleep, last));
         }
