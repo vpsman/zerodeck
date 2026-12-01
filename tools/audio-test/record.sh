@@ -16,12 +16,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-props='{ node.dont-fallback = true node.dont-reconnect = true }'
-pw-record --target "$USB_SOURCE" -P "$props" --rate 48000 --channels 1 --format s16 - >"$2/test.usb" &
+export PIPEWIRE_ALSA="node.dont-fallback=true node.dont-reconnect=true"
+PIPEWIRE_NODE="$USB_SOURCE" arecord -q -D pipewire -t raw -c1 -r48000 -f S16_LE "$2/test.usb" &
 children=$!
 arecord -q -D "$REFERENCE_PCM" -t raw -c1 -r48000 -f S16_LE "$2/test.ref" &
 children="$children $!"
 sleep 1
-pw-play --target "$USB_SINK" -P "$props" "$1" &
+PIPEWIRE_NODE="$USB_SINK" aplay -q -D pipewire "$1" &
 children="$! $children"
 ./pair "$2/test.usb" "$2/test.ref" "${3:-300}"
