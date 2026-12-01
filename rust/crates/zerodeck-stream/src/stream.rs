@@ -17,7 +17,13 @@ use crate::audio::Audio;
 /// ahead of IDR frames) and returns false to ask the host for an IDR frame.
 pub trait VideoSink: Send {
     fn setup(&mut self, width: i32, height: i32, fps: i32) -> io::Result<()>;
-    fn submit(&mut self, data: &[u8], idr: bool, _number: i32) -> bool;
+    fn submit(
+        &mut self,
+        len: usize,
+        chunks: &mut dyn Iterator<Item = &[u8]>,
+        idr: bool,
+        _number: i32,
+    ) -> bool;
     fn frame_timing(&mut self, _host: u16, _enqueue_us: u64) {}
     fn stop(&mut self) {}
 }
@@ -34,9 +40,15 @@ impl VideoSink for CountingSink {
         eprintln!("video: {width}x{height}@{fps}");
         Ok(())
     }
-    fn submit(&mut self, data: &[u8], _idr: bool, _number: i32) -> bool {
+    fn submit(
+        &mut self,
+        len: usize,
+        _chunks: &mut dyn Iterator<Item = &[u8]>,
+        _idr: bool,
+        _number: i32,
+    ) -> bool {
         self.frames += 1;
-        self.bytes += data.len() as u64;
+        self.bytes += len as u64;
         if self.frames % 120 == 0 {
             eprintln!("video: {} frames, {} KiB", self.frames, self.bytes / 1024);
         }
@@ -55,7 +67,7 @@ pub enum Event {
 }
 
 // Separate locks: audio must never wait behind a video decode.
-static VIDEO: Mutex<Option<(Box<dyn VideoSink>, Vec<u8>)>> = Mutex::new(None);
+static VIDEO: Mutex<Option<Box<dyn VideoSink>>> = Mutex::new(None);
 static AUDIO: Mutex<Option<Audio>> = Mutex::new(None);
 static EVENTS: Mutex<Option<Sender<Event>>> = Mutex::new(None);
 
@@ -93,7 +105,7 @@ pub struct Config {
 /// end it.
 pub fn start(cfg: &Config, video: Box<dyn VideoSink>) -> Result<Receiver<Event>, String> {
     let (tx, rx) = channel();
-    *lock(&VIDEO) = Some((video, Vec::new()));
+    *lock(&VIDEO) = Some(video);
     *lock(&AUDIO) = None;
     *lock(&EVENTS) = Some(tx);
     let address = CString::new(cfg.address.clone()).map_err(|e| e.to_string())?;
@@ -183,7 +195,7 @@ pub fn start(cfg: &Config, video: Box<dyn VideoSink>) -> Result<Receiver<Event>,
 /// End the stream (blocks until moonlight-common-c has shut down).
 pub fn stop() {
     unsafe { ml::LiStopConnection() };
-    if let Some((mut v, _)) = lock(&VIDEO).take() {
+    if let Some(mut v) = lock(&VIDEO).take() {
         v.stop();
     }
     *lock(&AUDIO) = None;
@@ -254,10 +266,7 @@ extern "C" fn video_setup(
     if format & ml::VIDEO_FORMAT_H264 == 0 {
         return -1;
     }
-    match lock(&VIDEO)
-        .as_mut()
-        .map(|(v, _)| v.setup(width, height, fps))
-    {
+    match lock(&VIDEO).as_mut().map(|v| v.setup(width, height, fps)) {
         Some(Ok(())) => 0,
         Some(Err(e)) => {
             eprintln!("video setup: {e}");
@@ -268,30 +277,34 @@ extern "C" fn video_setup(
 }
 
 extern "C" fn video_cleanup() {
-    if let Some((v, _)) = lock(&VIDEO).as_mut() {
+    if let Some(v) = lock(&VIDEO).as_mut() {
         v.stop();
     }
 }
 
 extern "C" fn video_submit(du: *mut ml::DECODE_UNIT) -> c_int {
     let mut guard = lock(&VIDEO);
-    let Some((video, frame)) = guard.as_mut() else {
+    let Some(video) = guard.as_mut() else {
         return ml::DR_OK;
     };
-    frame.clear();
     unsafe {
         let du = &*du;
         let mut e = du.bufferList;
-        while !e.is_null() {
-            let entry = &*e;
-            frame.extend_from_slice(std::slice::from_raw_parts(
-                entry.data as *const u8,
-                entry.length as usize,
-            ));
+        let mut chunks = std::iter::from_fn(|| {
+            let entry = e.as_ref()?;
             e = entry.next;
-        }
+            Some(std::slice::from_raw_parts(
+                entry.data.cast::<u8>(),
+                entry.length as usize,
+            ))
+        });
         video.frame_timing(du.frameHostProcessingLatency, du.enqueueTimeUs);
-        if video.submit(frame, du.frameType == ml::FRAME_TYPE_IDR, du.frameNumber) {
+        if video.submit(
+            du.fullLength as usize,
+            &mut chunks,
+            du.frameType == ml::FRAME_TYPE_IDR,
+            du.frameNumber,
+        ) {
             ml::DR_OK
         } else {
             ml::DR_NEED_IDR

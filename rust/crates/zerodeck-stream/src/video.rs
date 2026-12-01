@@ -428,7 +428,13 @@ impl VideoSink for Decoder {
             self.enqueue_us = enqueue_us;
         }
     }
-    fn submit(&mut self, data: &[u8], _idr: bool, number: i32) -> bool {
+    fn submit(
+        &mut self,
+        len: usize,
+        chunks: &mut dyn Iterator<Item = &[u8]>,
+        _idr: bool,
+        number: i32,
+    ) -> bool {
         let Some(f) = &self.input else { return false };
         let result = (|| -> io::Result<bool> {
             while let Some(b) = dequeue(f, OUTPUT, MMAP)? {
@@ -437,11 +443,21 @@ impl VideoSink for Decoder {
             let Some(&i) = self.free.last() else {
                 return Ok(false);
             };
-            let Some(dst) = self.slots[i].bytes().get_mut(..data.len()) else {
+            let Some(dst) = self.slots[i].bytes().get_mut(..len) else {
                 return Ok(false);
             };
-            dst.copy_from_slice(data);
-            queue(f, OUTPUT, i, data.len() as _, now())?;
+            let mut remaining = dst;
+            for chunk in chunks {
+                let Some((head, tail)) = remaining.split_at_mut_checked(chunk.len()) else {
+                    return Ok(false);
+                };
+                head.copy_from_slice(chunk);
+                remaining = tail;
+            }
+            if !remaining.is_empty() {
+                return Ok(false);
+            }
+            queue(f, OUTPUT, i, len as _, now())?;
             self.free.pop();
             if self.traffic.is_some() {
                 self.prequeue.add(
@@ -462,7 +478,7 @@ impl VideoSink for Decoder {
         })();
         if let Some(t) = &self.traffic {
             t.frames.fetch_add(1, Ordering::Relaxed);
-            t.bytes.fetch_add(data.len() as u32, Ordering::Relaxed);
+            t.bytes.fetch_add(len as u32, Ordering::Relaxed);
             let skipped = self.last_frame.replace(number).map_or(0, |n| {
                 number.wrapping_sub(n).saturating_sub(1).max(0) as u32
             });
