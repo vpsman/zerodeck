@@ -5,12 +5,20 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 const PATH: &str = "/data/zerodeck/lock.pin";
+// Failed attempts live in tmpfs, so a reboot clears them. Booting needs the
+// disk passphrase, which is the stronger secret.
+const ATTEMPTS: &str = "/run/zerodeck-lock.attempts";
+/// Wrong attempts allowed before the delay.
+const FREE: u32 = 4;
+const DELAY: u64 = 30;
+/// After this many wrong attempts only a shutdown clears the lockout.
+const LIMIT: u32 = FREE + 1;
+pub const LOCKED_OUT: &str = "Too many attempts. Shut down to unlock.";
 const MEMORY_KIB: u32 = 32768;
 const PASSES: u32 = 2;
 pub const MAX_CHARS: usize = 128;
@@ -49,8 +57,9 @@ struct Record {
     cost: Cost,
     salt: [u8; 16],
     hash: [u8; 32],
-    failures: u32,
-    deadline: u64,
+    // Older builds kept attempts in this record. The fields stay zero so a
+    // rollback does not inherit a stale delay.
+    stale: bool,
 }
 
 // PBKDF2 needs one SHA-256 output block. Reuse the two keyed HMAC states.
@@ -87,11 +96,75 @@ fn derive(pin: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
     }
     output
 }
+// Seconds since boot, including suspend. Unlike the wall clock, NTP and
+// date changes cannot move it.
 fn now() -> io::Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_secs())
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(t.tv_sec as u64)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Throttle {
+    Ready,
+    Wait(u64),
+    LockedOut,
+}
+#[derive(Default)]
+struct Attempts {
+    failures: u32,
+    deadline: u64,
+}
+impl Attempts {
+    fn load(path: &Path) -> io::Result<Self> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        file.take(13).read_to_end(&mut bytes)?;
+        let [a, b, c, d, rest @ ..] = bytes.as_slice() else {
+            return Err(io::Error::other("Invalid attempt record"));
+        };
+        Ok(Self {
+            failures: u32::from_be_bytes([*a, *b, *c, *d]),
+            deadline: u64::from_be_bytes(
+                rest.try_into()
+                    .map_err(|_| io::Error::other("Invalid attempt record"))?,
+            ),
+        })
+    }
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let temp = path.with_extension("tmp");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(&self.failures.to_be_bytes())?;
+        file.write_all(&self.deadline.to_be_bytes())?;
+        fs::rename(temp, path)
+    }
+    fn throttle(&self, now: u64) -> Throttle {
+        if self.failures >= LIMIT {
+            Throttle::LockedOut
+        } else if self.deadline > now {
+            Throttle::Wait(self.deadline - now)
+        } else {
+            Throttle::Ready
+        }
+    }
 }
 impl Record {
     fn new(passcode: &str) -> io::Result<Self> {
@@ -106,8 +179,7 @@ impl Record {
             hash: cost.hash(passcode, &salt)?,
             cost,
             salt,
-            failures: 0,
-            deadline: 0,
+            stale: false,
         })
     }
     fn load(path: &Path) -> io::Result<Option<Self>> {
@@ -146,8 +218,7 @@ impl Record {
             cost,
             salt: body[..16].try_into().unwrap(),
             hash: body[16..48].try_into().unwrap(),
-            failures: word(&body[48..52]),
-            deadline: u64::from_be_bytes(body[52..].try_into().unwrap()),
+            stale: body[48..].iter().any(|&b| b != 0),
         }))
     }
     fn save(&self, path: &Path) -> io::Result<()> {
@@ -171,12 +242,7 @@ impl Record {
                 }
             }
         }
-        for part in [
-            &self.salt[..],
-            &self.hash,
-            &self.failures.to_be_bytes(),
-            &self.deadline.to_be_bytes(),
-        ] {
+        for part in [&self.salt[..], &self.hash, &[0; 12]] {
             file.write_all(part)?;
         }
         file.sync_all()?;
@@ -196,13 +262,11 @@ pub fn remove() -> io::Result<()> {
     fs::remove_file(PATH)?;
     File::open(Path::new(PATH).parent().unwrap())?.sync_all()
 }
-pub fn wait() -> io::Result<u64> {
-    Ok(Record::load(Path::new(PATH))?
-        .map_or(0, |r| r.deadline)
-        .saturating_sub(now()?))
+pub fn throttle() -> io::Result<Throttle> {
+    Ok(Attempts::load(Path::new(ATTEMPTS))?.throttle(now()?))
 }
 pub fn check(pin: &str) -> io::Result<bool> {
-    check_at(Path::new(PATH), pin)
+    check_at(Path::new(PATH), Path::new(ATTEMPTS), pin)
 }
 fn lock_parent(path: &Path) -> io::Result<File> {
     use std::os::fd::AsRawFd;
@@ -212,30 +276,31 @@ fn lock_parent(path: &Path) -> io::Result<File> {
     }
     Ok(file)
 }
-fn check_at(path: &Path, pin: &str) -> io::Result<bool> {
+fn check_at(path: &Path, attempts: &Path, pin: &str) -> io::Result<bool> {
     let _lock = lock_parent(path)?;
-    let Some(mut r) = Record::load(path)? else {
+    let Some(r) = Record::load(path)? else {
         return Ok(true);
     };
-    if r.deadline > now()? {
+    let mut a = Attempts::load(attempts)?;
+    if a.throttle(now()?) != Throttle::Ready {
         return Ok(false);
     }
+    // Count the attempt before hashing, so a crash mid-check still uses it.
+    a.failures = a.failures.saturating_add(1);
+    if a.failures == FREE {
+        a.deadline = now()?.saturating_add(DELAY);
+    }
+    a.save(attempts)?;
     let valid = validate(pin).is_ok()
         && bool::from(Zeroizing::new(r.cost.hash(pin, &r.salt)?).ct_eq(&r.hash));
     if valid {
         if matches!(r.cost, Cost::Legacy(_)) {
-            r = Record::new(pin)?;
+            Record::new(pin)?.save(path)?;
+        } else if r.stale {
+            r.save(path)?;
         }
-        r.failures = 0;
-        r.deadline = 0;
-    } else {
-        r.failures = r.failures.saturating_add(1);
-        if r.failures >= 5 {
-            r.deadline =
-                now()?.saturating_add(30u64.checked_shl((r.failures - 5).min(58)).unwrap());
-        }
+        Attempts::default().save(attempts)?;
     }
-    r.save(path)?;
     Ok(valid)
 }
 #[test]
@@ -255,49 +320,62 @@ fn migrate_then_enforce_backoff() {
     let dir = std::env::temp_dir().join(format!("zerodeck-passcode-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("lock.pin");
+    let attempts = dir.join("attempts");
     let salt = [1; 16];
     Record {
         cost: Cost::Legacy(1000),
         salt,
         hash: derive(b"1234", &salt, 1000),
-        failures: 3,
-        deadline: 0,
+        stale: false,
     }
     .save(&path)
     .unwrap();
-    assert!(!check_at(&path, &"x".repeat(128)).unwrap());
+    // A record from an older build carries its own failures and deadline.
+    let mut bytes = fs::read(&path).unwrap();
+    let len = bytes.len();
+    bytes[len - 12..].fill(0xff);
+    fs::write(&path, bytes).unwrap();
+    assert!(Record::load(&path).unwrap().unwrap().stale);
+    assert!(!check_at(&path, &attempts, &"x".repeat(128)).unwrap());
     assert!(matches!(
         Record::load(&path).unwrap().unwrap().cost,
         Cost::Legacy(_)
     ));
-    assert!(check_at(&path, "1234").unwrap());
+    assert!(check_at(&path, &attempts, "1234").unwrap());
     let migrated = Record::load(&path).unwrap().unwrap();
     assert!(matches!(migrated.cost, Cost::Argon { .. }));
     assert_ne!(migrated.salt, salt);
-    assert_eq!(migrated.failures, 0);
+    assert!(!migrated.stale);
+    assert_eq!(Attempts::load(&attempts).unwrap().failures, 0);
     let code = "éß! ".repeat(32);
     assert!(Record::new(&(code.clone() + "x")).is_err());
     Record::new(&code).unwrap().save(&path).unwrap();
-    assert!(check_at(&path, &code).unwrap());
-    for _ in 0..5 {
-        assert!(!check_at(&path, code.trim()).unwrap());
+    assert!(check_at(&path, &attempts, &code).unwrap());
+
+    let throttle = || Attempts::load(&attempts).unwrap().throttle(now().unwrap());
+    for _ in 0..FREE - 1 {
+        assert!(!check_at(&path, &attempts, code.trim()).unwrap());
+        assert_eq!(throttle(), Throttle::Ready);
     }
-    let mut r = Record::load(&path).unwrap().unwrap();
-    assert_eq!(r.failures, 5);
-    assert!((29..=30).contains(&r.deadline.saturating_sub(now().unwrap())));
-    assert!(!check_at(&path, &code).unwrap());
-    r.deadline = 0;
-    r.save(&path).unwrap();
-    assert!(!check_at(&path, "Wrong").unwrap());
-    assert!(
-        (59..=60).contains(
-            &Record::load(&path)
-                .unwrap()
-                .unwrap()
-                .deadline
-                .saturating_sub(now().unwrap())
-        )
-    );
+    assert!(!check_at(&path, &attempts, code.trim()).unwrap());
+    assert!(matches!(throttle(), Throttle::Wait(29..=30)));
+    // The right passcode is refused, and not counted, during the delay.
+    assert!(!check_at(&path, &attempts, &code).unwrap());
+    assert_eq!(Attempts::load(&attempts).unwrap().failures, FREE);
+
+    let mut a = Attempts::load(&attempts).unwrap();
+    a.deadline = 0;
+    a.save(&attempts).unwrap();
+    assert_eq!(throttle(), Throttle::Ready);
+    assert!(!check_at(&path, &attempts, "Wrong").unwrap());
+    assert_eq!(throttle(), Throttle::LockedOut);
+    assert!(!check_at(&path, &attempts, &code).unwrap());
+    assert_eq!(Attempts::load(&attempts).unwrap().failures, LIMIT);
+
+    // A reboot empties /run.
+    fs::remove_file(&attempts).unwrap();
+    assert_eq!(throttle(), Throttle::Ready);
+    assert!(check_at(&path, &attempts, &code).unwrap());
     fs::remove_dir_all(dir).unwrap();
 }
 
