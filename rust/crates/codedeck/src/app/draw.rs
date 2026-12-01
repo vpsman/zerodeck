@@ -146,7 +146,7 @@ fn list_from(
     offset: i32,
 ) {
     if rows.is_empty() {
-        c.text(10, 8, empty, P.muted, false);
+        c.text(10, offset + 8, empty, P.muted, false);
         return;
     }
     let step = 35;
@@ -211,6 +211,16 @@ impl App {
         let height = 170 - 16 * status_lines as i32;
         for (i, line) in status.iter().take(status_lines).enumerate() {
             c.text(8, height + i as i32 * 16, line, P.accent, false);
+        }
+        if let Some(menu) = &self.menu {
+            c.text(10, 4, &clip(&menu.title, 300), P.ink, true);
+            let rows = menu
+                .rows
+                .iter()
+                .map(|r| (r.label.clone(), r.detail.clone(), ">"))
+                .collect::<Vec<_>>();
+            list_from(&mut c, &rows, menu.index, height - 24, "No choices", 24);
+            return;
         }
         match self.screen {
             Screen::Servers | Screen::Environment => {
@@ -319,6 +329,7 @@ impl App {
                     t.id == self.thread.id && t.settled_override.as_deref() == Some("settled")
                 });
                 let rows = [
+                    "Thread settings",
                     if settled { "Unsettle" } else { "Settle" },
                     "Snooze for 1 hour",
                     "Snooze for 1 day",
@@ -331,16 +342,13 @@ impl App {
             Screen::Projects => {
                 let mut rows = self
                     .shell
-                    .projects
-                    .iter()
-                    .filter(|p| p.archived_at.is_none())
+                    .named_projects()
                     .map(|p| (p.title.clone(), p.workspace_root.clone(), "+"))
                     .collect::<Vec<_>>();
                 rows.insert(0, ("No Project".into(), "Scratch workspace".into(), "+"));
                 list(&mut c, &rows, self.selected, height, "No projects");
             }
             Screen::FirstMessage => {
-                c.text(10, 8, "New thread", P.ink, true);
                 let env = self
                     .hosts
                     .get(self.active)
@@ -348,34 +356,41 @@ impl App {
                 let project = self
                     .shell
                     .project(&self.project)
-                    .map_or("Project", |p| p.title.as_str());
-                for (i, text) in [env, project, "No Project"].iter().enumerate() {
-                    let x = 6 + i as i32 * 103;
-                    let focus = self.focus == i + 1;
-                    c.box_at(x, 38, 99, 21, 4, if focus { P.accent } else { P.panel });
-                    if (i == 1 && !self.project.is_empty()) || (i == 2 && self.project.is_empty()) {
-                        c.box_at(x + 4, 57, 90, 2, 0, P.accent);
-                    }
+                    .map_or("No Project", |p| p.title.as_str());
+                for (i, label) in [
+                    format!("Project    {project}"),
+                    format!("Environment    {env}"),
+                    String::from("Thread settings"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let y = 2 + i as i32 * 23;
+                    let active = self.focus == i + 1;
+                    c.box_at(6, y, 308, 21, 4, if active { P.accent } else { P.panel });
                     c.text(
-                        x + 4,
-                        40,
-                        &clip(text, 92),
-                        if focus { P.focus_ink } else { P.ink },
+                        12,
+                        y + 2,
+                        &clip(label, 275),
+                        if active { P.focus_ink } else { P.ink },
+                        false,
+                    );
+                    c.text(
+                        295,
+                        y + 2,
+                        ">",
+                        if active { P.focus_ink } else { P.muted },
                         false,
                     );
                 }
                 c.text(
                     10,
-                    70,
-                    if self.focus == 0 {
-                        "First message   /   Hold Fn+Enter to talk"
-                    } else {
-                        "Left / Right to change"
-                    },
+                    75,
+                    "First message   /   Tab for options",
                     P.muted,
                     false,
                 );
-                field_cursor(&mut c, 91, &self.draft, self.focus == 0, self.cursor_tail);
+                field_cursor(&mut c, 94, &self.draft, self.focus == 0, self.cursor_tail);
             }
             Screen::Thread => {
                 if let Some((r, item)) = self.approval() {

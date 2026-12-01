@@ -1,5 +1,7 @@
 mod draw;
 mod inbox;
+mod settings;
+use settings::{Menu, Settings};
 mod voice;
 use inbox::{FILTERS, Preferences, group, utc};
 mod fixtures;
@@ -48,6 +50,12 @@ enum Action {
     Launch(String),
     Scratch,
     Model,
+    Config,
+    Refs,
+    SettingSaved,
+    BranchSwitched(String),
+    LaunchAfterSwitch(String, Value),
+    WorktreeCreated,
     Created,
     Organized,
     ArchiveList,
@@ -58,6 +66,8 @@ enum Action {
 struct App {
     prefs: Preferences,
     focus: usize,
+    menu: Option<Menu>,
+    settings: Settings,
     scratch: bool,
     recording: Option<voice::Recording>,
     transcript: String,
@@ -164,6 +174,7 @@ impl App {
         {
             self.unsubscribe_thread();
         }
+        self.menu = None;
         self.screen = s;
         self.selected = 0;
         self.notice.clear();
@@ -196,6 +207,7 @@ impl App {
                 return;
             }
             self.pending = Some((link.session.call(request.0, request.1), action));
+            self.notice = "Waiting for environment".into();
         }
     }
     fn event(&mut self, e: Event) {
@@ -208,6 +220,15 @@ impl App {
                 } else {
                     "Pair again".into()
                 };
+                if self.screen == Screen::FirstMessage
+                    && self.scratch
+                    && self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(_, a)| matches!(a, Action::Model | Action::Launch(_)))
+                {
+                    self.project.clear();
+                }
                 if self.pending.take().is_some() {
                     self.notice = "Connection lost; check thread before retrying".into()
                 }
@@ -223,9 +244,13 @@ impl App {
                 if self.pending.as_ref().is_some_and(|(id, _)| *id == call) =>
             {
                 let (_, action) = self.pending.take().unwrap();
+                self.notice.clear();
                 match result {
                     Err(e) => {
-                        if self.screen == Screen::FirstMessage && self.scratch {
+                        if self.screen == Screen::FirstMessage
+                            && self.scratch
+                            && matches!(action, Action::Model | Action::Scratch | Action::Launch(_))
+                        {
                             self.project.clear();
                         }
                         self.notice = e.to_string();
@@ -240,15 +265,53 @@ impl App {
                                 );
                             }
                         }
+                        Action::Config => self.config_loaded(value),
+                        Action::Refs => self.refs_loaded(value),
+                        Action::SettingSaved => self.open_settings(),
+                        Action::BranchSwitched(branch) => self.save_workspace(
+                            self.settings.workspace["worktreePath"].clone(),
+                            &branch,
+                        ),
+                        Action::WorktreeCreated => {
+                            let tree = &value["worktree"];
+                            if let (Some(path), Some(branch)) =
+                                (tree["path"].as_str(), tree["refName"].as_str())
+                            {
+                                self.save_workspace(path.into(), branch);
+                            } else {
+                                self.notice = "Missing worktree in server reply".into();
+                            }
+                        }
+                        Action::LaunchAfterSwitch(id, payload) => {
+                            self.settings.switch_on_launch = None;
+                            self.call((commands::LAUNCH_THREAD, payload), Action::Launch(id));
+                        }
                         Action::Model => {
                             if let Some(model) = commands::model(&value) {
-                                let (id, req) = commands::launch_thread(
+                                let (id, (method, mut payload)) = commands::launch_thread(
                                     &self.project,
                                     &self.draft,
                                     Some(model),
                                     "approval-required",
                                 );
-                                self.call(req, Action::Launch(id));
+                                if !self.settings.model.is_null() {
+                                    payload["modelSelection"] = self.settings.model.clone();
+                                }
+                                payload["workspaceStrategy"] = self.settings.workspace.clone();
+                                payload["runtimeMode"] = self.settings.runtime.clone().into();
+                                payload["interactionMode"] =
+                                    self.settings.interaction.clone().into();
+                                if let Some((cwd, branch)) = &self.settings.switch_on_launch {
+                                    self.call(
+                                        (
+                                            "vcs.switchRef",
+                                            serde_json::json!({"cwd":cwd,"refName":branch}),
+                                        ),
+                                        Action::LaunchAfterSwitch(id, payload),
+                                    );
+                                } else {
+                                    self.call((method, payload), Action::Launch(id));
+                                }
                             } else {
                                 if self.scratch {
                                     self.project.clear();
@@ -380,6 +443,12 @@ impl App {
         if self.recording.is_some() {
             return Ok(true);
         }
+        if self.menu.is_some() {
+            if self.pending.is_none() {
+                self.menu_key(k.menu_arrow());
+            }
+            return Ok(true);
+        }
         if k == Key::FnEnter
             && self.pending.is_none()
             && ((self.screen == Screen::Thread && self.approval().is_none())
@@ -475,15 +544,8 @@ impl App {
             Screen::Environment => self.hosts.len(),
             Screen::Archived => self.archived.len(),
             Screen::Inbox => self.inbox().len() + 1,
-            Screen::Actions => 5,
-            Screen::Projects => {
-                self.shell
-                    .projects
-                    .iter()
-                    .filter(|p| p.archived_at.is_none())
-                    .count()
-                    + 1
-            }
+            Screen::Actions => 6,
+            Screen::Projects => self.shell.named_projects().count() + 1,
             _ => 0,
         };
         if count > 0 {
@@ -597,51 +659,36 @@ impl App {
                 Action::ArchiveList,
             ),
             Screen::Projects if matches!(k, Key::Right | Key::Enter) => {
+                self.settings = Settings::default();
+                self.scratch = false;
                 if self.selected == 0 {
                     self.project.clear();
                     self.focus = 0;
                     self.draft.clear();
                     self.enter(Screen::FirstMessage);
+                    self.environment_menu();
                     return Ok(true);
                 }
-                if let Some(p) = self
+                let project = self
                     .shell
-                    .projects
-                    .iter()
-                    .filter(|p| p.archived_at.is_none())
+                    .named_projects()
                     .nth(self.selected - 1)
-                {
+                    .map(|p| p.id.clone());
+                if let Some(id) = project {
                     self.focus = 0;
-                    self.project = p.id.clone();
+                    self.project = id;
                     self.draft.clear();
                     self.enter(Screen::FirstMessage);
                 }
             }
             Screen::FirstMessage if k == Key::Tab => self.focus = (self.focus + 1) % 4,
-            Screen::FirstMessage if self.focus > 0 && matches!(k, Key::Right | Key::Left) => {
-                let next = |i: usize, n: usize| (i + if k == Key::Left { n - 1 } else { 1 }) % n;
+            Screen::FirstMessage
+                if self.focus > 0 && matches!(k, Key::Enter | Key::Right | Key::Left) =>
+            {
                 match self.focus {
-                    1 => {
-                        self.activate(next(self.active, self.hosts.len()));
-                        self.project.clear();
-                    }
-                    2 => {
-                        let choices: Vec<_> = self
-                            .shell
-                            .projects
-                            .iter()
-                            .filter(|p| p.archived_at.is_none())
-                            .collect();
-                        if !choices.is_empty() {
-                            let i = choices
-                                .iter()
-                                .position(|p| p.id == self.project)
-                                .map(|i| next(i, choices.len()))
-                                .unwrap_or(0);
-                            self.project = choices[i].id.clone();
-                        }
-                    }
-                    _ => self.project.clear(),
+                    1 => self.project_menu(),
+                    2 => self.environment_menu(),
+                    _ => self.open_settings(),
                 }
             }
             Screen::FirstMessage if self.focus > 0 && k != Key::Enter => {}
@@ -661,7 +708,8 @@ impl App {
                     t.id == self.thread.id && t.settled_override.as_deref() == Some("settled")
                 });
                 match self.selected {
-                    0 => self.organize(
+                    0 => self.open_settings(),
+                    1 => self.organize(
                         if settled {
                             "thread.unsettle"
                         } else {
@@ -669,9 +717,9 @@ impl App {
                         },
                         0,
                     ),
-                    1 => self.organize("thread.snooze", 3600),
-                    2 => self.organize("thread.snooze", 86400),
-                    3 => self.organize("thread.snooze", 604800),
+                    2 => self.organize("thread.snooze", 3600),
+                    3 => self.organize("thread.snooze", 86400),
+                    4 => self.organize("thread.snooze", 604800),
                     _ => self.organize("thread.unsnooze", 0),
                 }
             }
