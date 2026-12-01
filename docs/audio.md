@@ -68,6 +68,25 @@ context.modules = [
 Run `systemctl --user restart pipewire`. Start the sender, then select
 zerodeck microphone as the recording input in your application.
 
+### Over SSH
+
+When a firewall drops VBAN's UDP, pull the microphone over SSH instead.
+`zerodeck-mic` writes the input VBAN would send as raw 48 kHz mono S16_LE
+PCM to stdout. The deck account may run it without a password: PipeWire
+runs as root, and the sudo rule allows this command only. It needs SSH
+access to the deck with a key in the deck account. On the host, with
+PipeWire's PulseAudio server:
+
+```
+pactl load-module module-pipe-source source_name=zerodeck-mic \
+    file="$XDG_RUNTIME_DIR/zerodeck-mic" format=s16le rate=48000 channels=1 \
+    source_properties=device.description=zerodeck-microphone
+ssh deck@DECK zerodeck-mic > "$XDG_RUNTIME_DIR/zerodeck-mic"
+```
+
+Select zerodeck-microphone as the input. Stop ssh to stop recording. TCP
+adds some latency and jitter compared to VBAN.
+
 ## Windows host
 
 Open VBAN in Voicemeeter Banana and turn VBAN on. Enable an Incoming

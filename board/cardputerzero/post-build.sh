@@ -109,6 +109,9 @@ rm -f "${TARGET_DIR}/etc/sudoers.d/wheel" "${TARGET_DIR}/etc/sudoers.d/zdtest"
 printf '%s\n' '# Members of wheel (deck) may run anything, with their password.' \
 	'%wheel ALL=(ALL:ALL) ALL' > "${TARGET_DIR}/etc/sudoers.d/wheel"
 chmod 0440 "${TARGET_DIR}/etc/sudoers.d/wheel"
+printf '%s\n' '# The microphone over SSH (zerodeck-mic) needs PipeWire, which runs as root.' \
+	'deck ALL=(root) NOPASSWD: /usr/bin/zerodeck-mic' > "${TARGET_DIR}/etc/sudoers.d/zerodeck-mic"
+chmod 0440 "${TARGET_DIR}/etc/sudoers.d/zerodeck-mic"
 if [ -s "${LOCAL}/authorized_keys" ]; then
 	add_user zdtest 1001 ""
 	install -m 0644 "${LOCAL}/authorized_keys" "${TARGET_DIR}/etc/zerodeck/keys/zdtest"
