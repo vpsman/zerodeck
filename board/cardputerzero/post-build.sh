@@ -105,7 +105,7 @@ install -d -m 0755 "${TARGET_DIR}/etc/zerodeck/keys"
 [ -s "${LOCAL}/deck_authorized_keys" ] &&
 	install -m 0644 "${LOCAL}/deck_authorized_keys" "${TARGET_DIR}/etc/zerodeck/keys/deck"
 install -d -m 0750 "${TARGET_DIR}/etc/sudoers.d"
-rm -f "${TARGET_DIR}/etc/sudoers.d/wheel" "${TARGET_DIR}/etc/sudoers.d/zdtest"
+rm -f "${TARGET_DIR}/etc/sudoers.d/wheel" "${TARGET_DIR}/etc/sudoers.d/zdtest" "${TARGET_DIR}/etc/sudoers.d/zerodeck-mic"
 printf '%s\n' '# Members of wheel (deck) may run anything, with their password.' \
 	'%wheel ALL=(ALL:ALL) ALL' > "${TARGET_DIR}/etc/sudoers.d/wheel"
 chmod 0440 "${TARGET_DIR}/etc/sudoers.d/wheel"
