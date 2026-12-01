@@ -30,6 +30,13 @@ impl Readings for Fixture {
         .map(String::from)
         .into()
     }
+    fn slots(&self) -> io::Result<crate::system::Slots> {
+        Ok(crate::system::Slots {
+            running: 'a',
+            other: 'b',
+            other_version: "9bebf5c-20261201T223429Z".into(),
+        })
+    }
     fn monitor(&mut self) -> Monitor {
         Monitor {
             cores: [4, 2, 8, 3].map(Some).into(),
@@ -130,6 +137,7 @@ pub const NAMES: &[&str] = &[
     "disk-failed",
     "date",
     "timezone",
+    "boot-slot",
     "about",
     "tools",
     "ping-host",
@@ -321,6 +329,11 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
                     "timezone" => Row::Timezone,
                     _ => Row::About,
                 });
+                app.key(Key::Enter)?
+            }
+            "boot-slot" => {
+                app.key(Key::Escape)?;
+                app.select_setting(Row::BootSlot);
                 app.key(Key::Enter)?
             }
             "tools" => app.open(4)?,

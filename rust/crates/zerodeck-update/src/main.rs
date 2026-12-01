@@ -539,6 +539,38 @@ fn rollback() -> Result<()> {
     run("reboot", &[])
 }
 
+/// Make the other slot the default and reboot into it: a manual switch, e.g.
+/// back to the previous release. There is no trial: the firmware boots the
+/// other slot from now on. Refuses a slot that was never installed, and one
+/// whose install is still awaiting its trial (`pending`), since that slot
+/// has never come up healthy.
+fn switch() -> Result<()> {
+    let target = running_slot()?.other();
+    {
+        let _boot = BootMount::open(true)?;
+        let version = slot_version(target);
+        if version == "-" {
+            return Err(format!("slot {} has no installed system", target.name()));
+        }
+        let pending = fs::read_to_string(boot_path("tryboot.txt"))
+            .ok()
+            .and_then(|c| prefix_slot(&c));
+        if pending == Some(target) {
+            return Err(format!(
+                "slot {} is an uncommitted install; boot it with `try` instead",
+                target.name()
+            ));
+        }
+        if committed_slot()? != target {
+            write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
+        }
+        drop_trial();
+        sync();
+        println!("rebooting into slot {} ({version})", target.name());
+    }
+    run("reboot", &[])
+}
+
 /// A failed trial: remove tryboot.txt so a later `try` cannot boot it again.
 /// The boot partition must be mounted read-write.
 fn drop_trial() {
@@ -603,6 +635,7 @@ const USAGE: &str = "usage: zerodeck-update <command>
   try             reboot once into the installed slot (tryboot)
   commit          make the running slot the default
   rollback        reboot into the committed slot
+  switch          make the other slot the default and reboot into it
   guard [SECS]    after a tryboot, reboot unless committed within SECS (300)
   reflash         read a whole-card image stream (from zdctl flash) on stdin,
                   verify it in RAM, then rewrite the card and reboot";
@@ -620,6 +653,7 @@ fn main() -> ExitCode {
         ["try"] => try_boot(),
         ["commit"] => commit(),
         ["rollback"] => rollback(),
+        ["switch"] => switch(),
         ["guard"] => guard(GUARD_SECS),
         ["guard", s] => s.parse().map_err(err("SECS")).and_then(guard),
         ["reflash"] => reflash::reflash(),

@@ -41,6 +41,44 @@ pub fn power(restart: bool) -> io::Result<()> {
     }
     Err(io::Error::last_os_error())
 }
+/// The A/B boot slots, from `zerodeck-update status`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slots {
+    pub running: char,
+    pub other: char,
+    /// The other slot's release, or "-" when nothing is installed there.
+    pub other_version: String,
+}
+impl Slots {
+    pub fn parse(status: &str) -> Option<Slots> {
+        let get = |key: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .map(str::trim)
+        };
+        let running = get("running")?.chars().next()?;
+        let other = match running {
+            'a' => 'b',
+            'b' => 'a',
+            _ => return None,
+        };
+        let other_version = get(&format!("slot_{other}"))?.to_string();
+        Some(Slots {
+            running,
+            other,
+            other_version,
+        })
+    }
+}
+fn slots() -> io::Result<Slots> {
+    let status = command(ui::device::timed("zerodeck-update", "10").arg("status"))?;
+    Slots::parse(&status).ok_or_else(|| io::Error::other("Cannot read boot slots"))
+}
+/// Boot the other slot from now on; `zerodeck-update` reboots the device.
+pub fn switch_slot() -> io::Result<()> {
+    command(ui::device::timed("zerodeck-update", "30").arg("switch")).map(drop)
+}
 pub fn ip() -> String {
     interface_ip("wlan0")
 }
@@ -93,6 +131,7 @@ pub trait Readings {
     fn date(&self, tz: &str) -> Date;
     fn battery(&self) -> String;
     fn about(&self) -> Vec<String>;
+    fn slots(&self) -> io::Result<Slots>;
     fn monitor(&mut self) -> Monitor;
     fn entries(&self, path: &Path) -> io::Result<Vec<(PathBuf, bool)>>;
     fn page(&self, path: &Path, start: u64) -> io::Result<(Vec<String>, u64)>;
@@ -124,6 +163,9 @@ impl Readings for Device {
                 ""
             }
         )
+    }
+    fn slots(&self) -> io::Result<Slots> {
+        slots()
     }
     fn about(&self) -> Vec<String> {
         let release = read("/etc/zerodeck-release");
@@ -273,4 +315,18 @@ impl Readings for Device {
         }
         Ok((rows, start + used))
     }
+}
+
+#[test]
+fn slots_parse_the_updater_status() {
+    let status = "running=a\ncommitted=a\ntryboot=0\npending=-\nversion=x\nslot_a=x\nslot_b=9bebf5c-20261201T223429Z\n";
+    assert_eq!(
+        Slots::parse(status),
+        Some(Slots {
+            running: 'a',
+            other: 'b',
+            other_version: "9bebf5c-20261201T223429Z".into(),
+        })
+    );
+    assert_eq!(Slots::parse("committed=a\n"), None);
 }
