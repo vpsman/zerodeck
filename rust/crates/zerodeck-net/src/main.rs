@@ -2,7 +2,6 @@
 //! SR9900A behind the USB hub, USB adapters) is brought up as it appears and
 //! configured while its cable is connected: DHCP by default, or static
 //! settings from /data/zerodeck/network. S41wifi publishes the associated SSID for per-network Wi-Fi profiles.
-//! The USB gadget link (S05usb-gadget) is left alone.
 //!
 //! The onboard SR9900A sleeps only while its cable is out: it wakes itself
 //! when a cable is plugged in, but waking for every packet with a link up

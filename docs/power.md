@@ -53,7 +53,7 @@ rate fell from about 8,000/s to 90–293/s in sleep. Interrupts count
 requests serviced by the CPU, and do not measure time in an idle state.
 
 With one small SSH write per second during sleep, a 2 s autosuspend delay
-kept the controller busy at 8,000 IRQ/s and 1.177 W. The 200 ms delay
+kept the controller (then on the dwc2 driver) busy at 8,000 IRQ/s and 1.177 W. The 200 ms delay
 gave 2,816 IRQ/s and 0.942 W. Returning to 2 s restored 1.177 W.
 Software removal and reauthorization of the adapter restored carrier,
 IPv4 and the 200 ms policy. An 8 MiB Ethernet transfer and built-in

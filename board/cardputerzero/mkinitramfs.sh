@@ -83,9 +83,9 @@ done
 put /lib/firmware/cardputerzero,st7789v_lcd.bin
 
 # Modules: everything crypto and device-mapper (algorithms load on demand by
-# alias), the named board drivers and USB serial gadget, with dependencies.
+# alias), the named board drivers and Ethernet, with dependencies.
 WANT=(m5ioe1 gpio_forwarder pwm_bl_m5stack panel_mipi_dbi_m
-	tca8418_keypad_m5stack i2c_bcm2835 spi_bcm2835 libcomposite usb_f_acm usb_f_ncm
+	tca8418_keypad_m5stack i2c_bcm2835 spi_bcm2835
 	nls_iso8859_1 r8152 cdc_ether ax88179_178a sr9700 sr9800)
 mapfile -t MODS < <(
 	cd "${T}/${MODDIR}"
@@ -119,7 +119,6 @@ cp -r "${T}/etc/modprobe.d" "${ROOT}/etc/" 2>/dev/null || true
 
 install -m 0755 "${BOARD_DIR}/initramfs/init" "${ROOT}/init"
 install -D -m 0755 "${BOARD_DIR}/initramfs/udhcpc.script" "${ROOT}/etc/udhcpc.script"
-put /usr/libexec/zerodeck/usb-gadget
 mkdir -p "${ROOT}"/{dev,proc,sys,run,tmp,mnt,newroot}
 
 # gen_init_cpio writes /dev/console itself, so the kernel has a console

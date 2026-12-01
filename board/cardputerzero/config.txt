@@ -29,8 +29,10 @@ dtoverlay=vc4-kms-v3d,cma-64
 max_framebuffers=2
 disable_fw_kms_setup=1
 
-# USB OTG on the right-hand USB-C port
-dtoverlay=dwc2
+# USB: the Pi's own dwc_otg host driver (the default without the dwc2
+# overlay). Its FIQ scheduler keeps USB audio clean; the generic dwc2 driver
+# crackled and then stalled isochronous transfers. dwc_otg cannot be a USB
+# gadget, so the Slave position of the USB switch is unused.
 
 # Hardware watchdog: a hung trial boot resets back to the committed slot
 dtparam=watchdog=on

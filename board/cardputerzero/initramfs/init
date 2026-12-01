@@ -87,23 +87,6 @@ for b in /sys/class/backlight/*; do
 	echo $(($(cat "$b/max_brightness") * 3 / 4)) > "$b/brightness"
 done
 
-# Test images: the passphrase can come over USB (the gadget's serial port,
-# or TCP over its network link) and over wired Ethernet, both at once, with
-# the USB switch free to move at any time. The gadget is the system's own
-# (it adopts it after switching root); it is only made at Slave and never
-# unbound (see /usr/libexec/zerodeck/usb-gadget).
-if [ -e /etc/zerodeck-test-image ]; then
-	modprobe -a libcomposite usb_f_acm usb_f_ncm 2>/dev/null
-	mount -t configfs none /sys/kernel/config
-	. /usr/libexec/zerodeck/usb-gadget
-	# At Host the hub enumerates within a second or two of the controller.
-	i=0
-	while usb_device_role && [ $i -lt 20 ]; do i=$((i + 1)); usleep 100000; done
-	if usb_device_role; then log "usb: Slave"; else log "usb: Host; the gadget waits for Slave"; fi
-	gadget_await &
-	GADGET=$!
-fi
-
 # Wired Ethernet, for as long as the unlock screen waits: any wired link
 # with a cable and no address gets a DHCP lease, however often the switch
 # moves (at Slave the hub, and its Ethernet, are off).
@@ -170,14 +153,12 @@ stop_worker() {
 }
 : > /tmp/flush.stop
 [ -n "$FLUSHER" ] && wait "$FLUSHER" 2>/dev/null
-stop_worker "$GADGET"
 stop_worker "$WIRED"
 killall udhcpc udhcpd 2>/dev/null
 usleep 200000
 flush_log final
 
-# Leave the gadget bound for the system to adopt (S05usb-gadget restarts
-# its DHCP server); hand wired links back clean for zerodeck-net.
+# Hand wired links back clean for zerodeck-net.
 for n in /sys/class/net/*; do
 	n=${n##*/}
 	case "$n" in lo | usb* | wlan*) continue ;; esac
@@ -188,6 +169,5 @@ done
 mount -t ext4 -o rw,noatime /dev/mapper/root /newroot || fail "cannot mount the root filesystem"
 [ -x /newroot/sbin/init ] || fail "no /sbin/init on the root filesystem"
 mount --move /dev /newroot/dev
-umount /sys/kernel/config 2>/dev/null || umount -l /sys/kernel/config 2>/dev/null
 umount /sys /proc
 exec switch_root /newroot /sbin/init

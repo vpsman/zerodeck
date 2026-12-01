@@ -1,6 +1,6 @@
 #!/bin/sh
 # Firewall: /etc/nftables.conf, then any debug openings in /etc/nftables.d
-# (test images). S04: before the USB gadget (S05) or any other network.
+# (test images). S04: before any network.
 
 start() {
 	if ! nft -f /etc/nftables.conf; then
