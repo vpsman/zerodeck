@@ -33,3 +33,67 @@ SimpleEventHook {
     if winner then event:set_data ("selected-node", winner) end
   end
 }:register ()
+
+-- Jack insertion does not add a PipeWire node. Re-run default selection
+-- on insertion, removal and stream lifetime changes without saving a pin.
+local function state ()
+  if not GLib.access ("/run/pipewire/stream-audio", "f") then return "idle" end
+  if GLib.access ("/run/pipewire/stream-jack", "f") then return "jack" end
+  return "stream"
+end
+
+local previous
+stream_route_timer = Core.timeout_add (100, function ()
+  local current = state ()
+  if previous ~= current then
+    local source = Plugin.find ("standard-event-source")
+    if source then
+      previous = current
+      source:call ("schedule-rescan", "default-nodes")
+    end
+  end
+  return true
+end)
+
+SimpleEventHook {
+  name = "zerodeck/stream-audio",
+  after = { "zerodeck/hdmi-fallback", "zerodeck/external-audio",
+            "default-nodes/find-selected-default-node", "default-nodes/find-stored-default-node" },
+  before = { "default-nodes/apply-default-node" },
+  interests = { EventInterest { Constraint { "event.type", "=", "select-default-node" } } },
+  execute = function (event)
+    local current = state ()
+    local kind = event:get_properties ()["default-node.type"]
+    if current == "idle" or (kind ~= "audio.source" and kind ~= "audio.sink") then return end
+    local source = event:get_source ()
+    local meta = source:call ("get-object-manager", "metadata"):lookup {
+      Constraint { "metadata.name", "=", "default" }
+    }
+    local configured = meta and meta:find (0, "default.configured." .. kind)
+    local pin = configured and Json.Raw (configured):parse ().name
+    local winner, best, priority = nil, -1, -1
+    local devices = source:call ("get-object-manager", "device")
+    for _, node in ipairs (event:get_data ("available-nodes"):parse ()) do
+      local name = node["node.name"]
+      if name == pin then
+        event:set_data ("selected-node", name)
+        return
+      end
+      if node["device.id"] and (kind ~= "audio.source" or node["media.class"] ~= "Audio/Sink") then
+        local card = devices:lookup { Constraint { "object.id", "=", node["device.id"] } }
+        local props = card and card.properties or {}
+        local rank
+        if props["device.name"] == "alsa_card.es8389" then
+          -- With no external sink the kernel guard keeps the amplifier off.
+          rank = current == "jack" and 3 or 0
+        elseif props["device.api"] == "bluez5" then rank = 2
+        elseif props["device.bus"] == "usb" then rank = 1 end
+        local session = tonumber (node["priority.session"]) or 0
+        if rank and (rank > best or (rank == best and session > priority)) then
+          winner, best, priority = name, rank, session
+        end
+      end
+    end
+    if winner then event:set_data ("selected-node", winner) end
+  end
+}:register ()

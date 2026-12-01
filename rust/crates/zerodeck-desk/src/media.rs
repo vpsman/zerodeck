@@ -310,6 +310,9 @@ impl Media {
         c.context(&ui::fit(
             if self.notice.is_empty() {
                 match self.page {
+                    Page::Output | Page::Mic if self.nodes.iter().any(|n| n.pinned_usb) => {
+                        "USB-C may glitch while streaming"
+                    }
                     Page::Output => "Audio output",
                     Page::Mic => "Microphone",
                     Page::Bluetooth => "Bluetooth",

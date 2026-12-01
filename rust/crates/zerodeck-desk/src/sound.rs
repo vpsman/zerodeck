@@ -39,9 +39,34 @@ pub struct Node {
     pub label: String,
     pub profile: Option<Profile>,
     pub active: bool,
+    pub pinned_usb: bool,
     pub volume: String,
     pub level: i32,
 }
+fn configured_node(data: &[Value], input: bool) -> Option<&str> {
+    let key = if input {
+        "default.configured.audio.source"
+    } else {
+        "default.configured.audio.sink"
+    };
+    data.iter()
+        .find(|obj| obj["props"]["metadata.name"] == "default")?["metadata"]
+        .as_array()?
+        .iter()
+        .find(|m| m["subject"] == 0 && m["key"] == key)?["value"]["name"]
+        .as_str()
+}
+
+#[test]
+fn pins_are_directional() {
+    let metadata = serde_json::json!({"props":{"metadata.name":"default"}, "metadata":[
+        {"subject":0,"key":"default.audio.source","value":{"name":"automatic"}},
+        {"subject":0,"key":"default.configured.audio.sink","value":{"name":"usb"}}]});
+    let data = [metadata];
+    assert_eq!(configured_node(&data, false), Some("usb"));
+    assert_eq!(configured_node(&data, true), None);
+}
+
 pub fn nodes(input: bool) -> io::Result<Vec<Node>> {
     let data: Vec<Value> = serde_json::from_str(&run("pw-dump", &[])?)?;
     let default = run(
@@ -178,6 +203,8 @@ pub fn nodes(input: bool) -> io::Result<Vec<Node>> {
             id,
             label: label.into(),
             profile,
+            pinned_usb: card.is_some_and(|p| p["device.bus"] == "usb")
+                && configured_node(&data, input) == Some(name),
             active: default.starts_with(&format!("id {id},")),
             level: (level * 100.).round() as i32,
             volume: if volume.contains("MUTED") {

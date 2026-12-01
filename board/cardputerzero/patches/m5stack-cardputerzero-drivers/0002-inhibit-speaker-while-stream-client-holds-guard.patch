@@ -1,0 +1,107 @@
+Subject: [PATCH] cardputerzero: gate the speaker while streaming
+
+--- a/modules/CardputerZero/cardputerzero-audio.c
++++ b/modules/CardputerZero/cardputerzero-audio.c
+@@ -13,6 +13,7 @@
+ #include <linux/version.h>
+ #include <sound/control.h>
+ #include <sound/jack.h>
++#include <sound/hwdep.h>
+ #include <sound/simple_card_utils.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dai.h>
+@@ -31,6 +32,9 @@
+ struct cardputerzero_audio {
+ 	struct simple_util_priv simple;
+ 	struct notifier_block hp_notifier;
++	struct mutex speaker_lock;
++	bool speaker_inhibited;
++	bool hp_inserted;
+ 	bool hp_notifier_registered;
+ 	const char **hp_mute_pins;
+ 	unsigned int num_hp_mute_pins;
+@@ -82,6 +86,32 @@
+ 	return snd_soc_dapm_sync(CARDPUTERZERO_CARD_DAPM(card));
+ }
+ 
++/* The stream owns this descriptor until exit, including signal termination.
++ * Gate the amplifier in the same critical section used by the jack notifier.
++ */
++static int cardputerzero_speaker_guard(struct snd_hwdep *hw, bool inhibit)
++{
++	struct cardputerzero_audio *cz = hw->private_data;
++	int ret;
++
++	mutex_lock(&cz->speaker_lock);
++	ret = cardputerzero_set_hp_mute_pins(cz, !inhibit && !cz->hp_inserted);
++	if (!ret)
++		cz->speaker_inhibited = inhibit;
++	mutex_unlock(&cz->speaker_lock);
++	return ret;
++}
++
++static int cardputerzero_guard_open(struct snd_hwdep *hw, struct file *file)
++{
++	return cardputerzero_speaker_guard(hw, true);
++}
++
++static int cardputerzero_guard_release(struct snd_hwdep *hw, struct file *file)
++{
++	return cardputerzero_speaker_guard(hw, false);
++}
++
+ static void cardputerzero_unregister_hp_notifier(struct cardputerzero_audio *cz)
+ {
+ 	struct simple_util_priv *priv = &cz->simple;
+@@ -181,7 +211,10 @@
+ 	bool hp_inserted = event & SND_JACK_HEADPHONE;
+ 	int ret;
+ 
+-	ret = cardputerzero_set_hp_mute_pins(cz, !hp_inserted);
++	mutex_lock(&cz->speaker_lock);
++	cz->hp_inserted = hp_inserted;
++	ret = cardputerzero_set_hp_mute_pins(cz, !hp_inserted && !cz->speaker_inhibited);
++	mutex_unlock(&cz->speaker_lock);
+ 	if (!ret)
+ 		cardputerzero_apply_controls(cz, hp_inserted);
+ 
+@@ -503,7 +536,10 @@
+ 	cz->hp_notifier_registered = true;
+ 
+ 	hp_inserted = priv->hp_jack.jack.status & SND_JACK_HEADPHONE;
+-	ret = cardputerzero_set_hp_mute_pins(cz, !hp_inserted);
++	mutex_lock(&cz->speaker_lock);
++	cz->hp_inserted = hp_inserted;
++	ret = cardputerzero_set_hp_mute_pins(cz, !hp_inserted && !cz->speaker_inhibited);
++	mutex_unlock(&cz->speaker_lock);
+ 	if (ret)
+ 		goto err_unregister_hp_notifier;
+ 
+@@ -532,8 +568,19 @@
+ 	struct simple_util_priv *priv = snd_soc_card_get_drvdata(card);
+ 	struct cardputerzero_audio *cz = cardputerzero_from_priv(priv);
+ 
++	struct snd_hwdep *hw;
++	int ret;
++
+ 	cardputerzero_apply_controls(cz,
+ 		priv->hp_jack.jack.status & SND_JACK_HEADPHONE);
++	ret = snd_hwdep_new(card->snd_card, "Stream speaker guard", 0, &hw);
++	if (ret)
++		return ret;
++	strscpy(hw->name, "Stream speaker guard", sizeof(hw->name));
++	hw->private_data = cz;
++	hw->exclusive = 1;
++	hw->ops.open = cardputerzero_guard_open;
++	hw->ops.release = cardputerzero_guard_release;
+ 	return 0;
+ }
+ 
+@@ -550,6 +597,7 @@
+ 	if (!cz)
+ 		return -ENOMEM;
+ 
++	mutex_init(&cz->speaker_lock);
+ 	priv = &cz->simple;
+ 	card = simple_priv_to_card(priv);
+ 	card->owner = THIS_MODULE;

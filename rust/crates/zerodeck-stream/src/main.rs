@@ -17,6 +17,9 @@ const USAGE: &str = "usage: zerodeck-stream COMMAND
                       stream an app (default: the host's Desktop, or the
                       app already running); Ctrl+Alt+Shift+Q ends it";
 
+#[cfg(target_arch = "aarch64")]
+mod stream_route;
+
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -184,6 +187,7 @@ fn stream(
     let absolute = prefs.get("mouse") == "absolute";
     let swap = prefs.get("swap-alt-meta") == "on";
     let stats = prefs.get("stats") == "on";
+    let _route = stream_route::Guard::open().map_err(s)?;
     let connect = || -> Result<_, String> {
         let id = Identity::for_host(store, host).map_err(s)?;
         let client = Client::new(&id, host).map_err(s)?;
