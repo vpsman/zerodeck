@@ -41,8 +41,35 @@ pub(super) fn decode(img: &GrayImage) -> Result<String> {
         .find_map(|g| g.decode().ok().map(|v| v.1))
         .ok_or_else(|| io::Error::other("No readable QR code"))
 }
+pub(crate) fn draw_preview(
+    frame: &mut linux_display::Frame,
+    p: ui::Palette,
+    preview: Option<&RgbImage>,
+) {
+    if let Some(img) = preview {
+        use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
+        let x = (320 - img.width() as i32) / 2;
+        let y = (150 - img.height() as i32).max(0) / 2;
+        let _ = frame.draw_iter(img.enumerate_pixels().map(|(i, j, v)| {
+            Pixel(
+                Point::new(i as i32 + x, j as i32 + y),
+                Rgb565::new(v[0] >> 3, v[1] >> 2, v[2] >> 3),
+            )
+        }));
+        ui::Canvas(frame, p).text(10, 151, "Enlarge the code and step back", p.muted, false);
+    } else {
+        ui::Canvas(frame, p).text(10, 50, "Looking for camera...", p.ink, false);
+    }
+}
+#[test]
+fn decodes_wifi_share_image() {
+    let image = image_bytes(include_bytes!("../../tests/wifi-qr.png")).unwrap();
+    let profile = crate::wifi::Profile::from_qr(&decode(&image).unwrap()).unwrap();
+    assert_eq!(profile.ssid, "Paper Lantern");
+    assert!(profile.hidden && profile.security == crate::wifi::Security::Open);
+}
 #[derive(Clone, Default)]
-pub(super) struct Scan {
+pub(crate) struct Scan {
     pub cancel: Arc<AtomicBool>,
     pub switch: Arc<AtomicBool>,
     pub multiple: Arc<AtomicBool>,
@@ -424,7 +451,11 @@ fn cameras() -> Result<Vec<Camera>> {
     Ok(cameras)
 }
 
-pub(super) fn scan(scan: Scan) -> Result<String> {
+pub(crate) fn available() -> bool {
+    cameras().is_ok_and(|c| !c.is_empty())
+}
+
+pub(crate) fn scan(scan: Scan) -> Result<String> {
     let cameras = cameras()?;
     if cameras.is_empty() {
         return Err(io::Error::other("No camera connected"));

@@ -1,7 +1,7 @@
 use crate::diagnostic::{Diagnostic, Output};
 use crate::{
     system::{self, Readings, Settings},
-    wifi::{Network, Security, Wifi},
+    wifi::{Network, Profile, Security, Wifi},
 };
 use input::Key;
 use linux_display::Frame;
@@ -27,6 +27,11 @@ pub enum View {
     Text,
 }
 enum Dialog {
+    Ssid,
+    Security(Profile),
+    Hidden(Profile),
+    Passphrase(Profile),
+    Confirm(Profile),
     Date,
     Timezone,
     Password(Network),
@@ -37,7 +42,13 @@ fn navigation_key(view: View, dialog: Option<&Dialog>, key: Key) -> Key {
     if view == View::Terminal
         || matches!(
             dialog,
-            Some(Dialog::Password(_) | Dialog::Timezone | Dialog::Date)
+            Some(
+                Dialog::Password(_)
+                    | Dialog::Passphrase(_)
+                    | Dialog::Ssid
+                    | Dialog::Timezone
+                    | Dialog::Date
+            )
         )
     {
         return key;
@@ -76,6 +87,9 @@ pub struct Apps<R> {
     pub ip_page: Option<crate::ip_settings::Page>,
     pub state: String,
     pub address: String,
+    pub camera_available: bool,
+    pub scan: Option<crate::vpn::qr::Scan>,
+    scan_job: Option<std::thread::JoinHandle<io::Result<Profile>>>,
     pub networks: Vec<Network>,
     pub asleep: bool,
     pub lock: bool,
@@ -125,6 +139,9 @@ impl<R: Readings> Apps<R> {
             ip_page: None,
             state: "Offline".into(),
             address: "-".into(),
+            camera_available: false,
+            scan: None,
+            scan_job: None,
             networks: vec![],
             asleep: false,
             lock: false,
@@ -187,6 +204,7 @@ impl<R: Readings> Apps<R> {
         if let Some(w) = &self.wifi {
             (self.state, self.connected_id) = w.status()?;
             if self.view == View::Wifi {
+                let action = self.selected.checked_sub(1 + self.networks.len());
                 let old = self
                     .selected
                     .checked_sub(1)
@@ -196,7 +214,7 @@ impl<R: Readings> Apps<R> {
                 self.selected = old
                     .and_then(|s| self.networks.iter().position(|n| n.ssid == s))
                     .map(|i| i + 1)
-                    .unwrap_or(0);
+                    .unwrap_or_else(|| action.map_or(0, |i| self.networks.len() + 1 + i));
             }
         }
         Ok(())
@@ -247,10 +265,51 @@ impl<R: Readings> Apps<R> {
             change.draw(&mut c);
             return;
         }
+        if let Some(scan) = &self.scan {
+            crate::vpn::qr::draw_preview(f, palette, scan.preview.lock().unwrap().as_ref());
+            return;
+        }
         if let Some(d) = &self.dialog {
             let mask;
+            let detail_text;
             let (title, detail, input, action) = match d {
-                Dialog::Password(n) => {
+                Dialog::Ssid => (
+                    "Add network",
+                    "Network name (SSID)",
+                    Some(self.input.as_str()),
+                    "Enter  Next",
+                ),
+                Dialog::Security(p) => (
+                    "Security",
+                    &*p.ssid,
+                    Some(p.security.form_name()),
+                    "Enter  Next",
+                ),
+                Dialog::Hidden(p) => (
+                    "Hidden network?",
+                    &*p.ssid,
+                    Some(if p.hidden { "Yes" } else { "No" }),
+                    "Enter  Next",
+                ),
+                Dialog::Confirm(p) => {
+                    detail_text = format!(
+                        "{}{}",
+                        p.security.form_name(),
+                        if p.hidden { "  Hidden" } else { "" }
+                    );
+                    (
+                        "Save and join?",
+                        &*p.ssid,
+                        Some(detail_text.as_str()),
+                        if matches!(d, Dialog::Passphrase(_)) {
+                            "Enter  Next"
+                        } else {
+                            "Enter  Join"
+                        },
+                    )
+                }
+                Dialog::Password(Network { ssid, .. })
+                | Dialog::Passphrase(Profile { ssid, .. }) => {
                     mask = if self.reveal {
                         self.input.clone()
                     } else {
@@ -258,7 +317,7 @@ impl<R: Readings> Apps<R> {
                     };
                     (
                         "Wi-Fi passphrase",
-                        n.ssid.as_str(),
+                        ssid.as_str(),
                         Some(mask.as_str()),
                         "Enter  Join",
                     )
@@ -290,8 +349,9 @@ impl<R: Readings> Apps<R> {
                 ),
             };
             let hint = match (d, self.reveal) {
-                (Dialog::Password(_), false) => Some("Tab  Show"),
-                (Dialog::Password(_), true) => Some("Tab  Hide"),
+                (Dialog::Password(_) | Dialog::Passphrase(_), false) => Some("Tab  Show"),
+                (Dialog::Password(_) | Dialog::Passphrase(_), true) => Some("Tab  Hide"),
+                (Dialog::Hidden(_) | Dialog::Security(_), _) => Some("Left / Right"),
                 _ => None,
             };
             c.dialog_hint(
@@ -379,7 +439,7 @@ impl<R: Readings> Apps<R> {
                     let scanning = self.state == "SCANNING";
                     c.text(
                         20,
-                        65,
+                        134,
                         if scanning {
                             "Scanning for networks"
                         } else {
@@ -390,7 +450,7 @@ impl<R: Readings> Apps<R> {
                     );
                     c.text(
                         20,
-                        89,
+                        153,
                         if scanning {
                             "Waiting for scan results"
                         } else {
@@ -401,6 +461,29 @@ impl<R: Readings> Apps<R> {
                     );
                 }
                 let start = self.selected.saturating_sub(3);
+                for (offset, label) in ["Add network", "Scan QR"]
+                    .into_iter()
+                    .take(1 + usize::from(self.camera_available))
+                    .enumerate()
+                {
+                    let i = self.networks.len() + offset;
+                    if (start..start + 3).contains(&i) {
+                        let y = 53 + (i - start) as i32 * 38;
+                        let active = self.selected == i + 1;
+                        c.row(y, 34, active);
+                        c.text(
+                            15,
+                            y + 9,
+                            label,
+                            if active {
+                                palette.focus_ink
+                            } else {
+                                palette.ink
+                            },
+                            true,
+                        );
+                    }
+                }
                 for (i, n) in self.networks.iter().enumerate().skip(start).take(3) {
                     let y = 53 + (i - start) as i32 * 38;
                     let active = i + 1 == self.selected;
@@ -763,6 +846,7 @@ impl<R: Readings> Apps<R> {
         ][i];
         match self.view {
             View::Wifi if self.radio_on => {
+                self.camera_available = crate::vpn::qr::available();
                 if self.wifi.is_none() {
                     self.wifi = Some(Wifi::open()?)
                 }
@@ -795,9 +879,52 @@ impl<R: Readings> Apps<R> {
             self.reveal = false;
             return Ok(());
         }
+        let d = self.dialog.as_mut().unwrap();
+        if matches!(key, Key::Left | Key::Right) {
+            match d {
+                Dialog::Security(p) => {
+                    let modes = [
+                        Security::Open,
+                        Security::Psk,
+                        Security::Sae,
+                        Security::Mixed,
+                    ];
+                    let index = modes.iter().position(|v| *v == p.security).unwrap();
+                    p.security = modes[(index + if key == Key::Left { 3 } else { 1 }) % 4];
+                }
+                Dialog::Hidden(p) => p.hidden = !p.hidden,
+                _ => {}
+            }
+        }
         let d = self.dialog.as_ref().unwrap();
         if key == Key::Enter {
             match d {
+                Dialog::Ssid => {
+                    self.dialog = Some(Dialog::Security(Profile::new(self.input.clone())?));
+                    self.input.clear();
+                    return Ok(());
+                }
+                Dialog::Security(_) | Dialog::Hidden(_) | Dialog::Passphrase(_) => {
+                    self.dialog = Some(match self.dialog.take().unwrap() {
+                        Dialog::Security(p) => Dialog::Hidden(p),
+                        Dialog::Hidden(p) if p.security == Security::Open => Dialog::Confirm(p),
+                        Dialog::Hidden(p) => Dialog::Passphrase(p),
+                        Dialog::Passphrase(mut p) => {
+                            p.password = self.input.clone();
+                            if let Err(e) = p.validate() {
+                                p.password.clear();
+                                self.dialog = Some(Dialog::Passphrase(p));
+                                return Err(e);
+                            }
+                            self.input.clear();
+                            self.reveal = false;
+                            Dialog::Confirm(p)
+                        }
+                        _ => unreachable!(),
+                    });
+                    return Ok(());
+                }
+                Dialog::Confirm(p) => self.connection()?.add(p)?,
                 Dialog::Date => {
                     let date = self.input.clone();
                     let tz = self.settings.tz.clone();
@@ -824,19 +951,61 @@ impl<R: Readings> Apps<R> {
             if self.view == View::Wifi {
                 self.refresh_wifi()?
             }
-        } else if matches!(d, Dialog::Password(_) | Dialog::Timezone | Dialog::Date) {
+        } else if matches!(
+            d,
+            Dialog::Password(_)
+                | Dialog::Passphrase(_)
+                | Dialog::Ssid
+                | Dialog::Timezone
+                | Dialog::Date
+        ) {
             match key {
                 Key::Backspace => {
                     self.input.pop();
                 }
-                Key::Tab if matches!(d, Dialog::Password(_)) => self.reveal = !self.reveal,
+                Key::Tab if matches!(d, Dialog::Password(_) | Dialog::Passphrase(_)) => {
+                    self.reveal = !self.reveal
+                }
                 Key::Text(c) if self.input.len() < 255 => self.input.push(c),
                 _ => {}
             }
         }
         Ok(())
     }
+    pub fn cancel_scan(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            scan.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.scan_job = None;
+    }
+    pub fn poll_scan(&mut self) -> bool {
+        if self.scan_job.as_ref().is_some_and(|job| job.is_finished()) {
+            self.scan = None;
+            match self
+                .scan_job
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("Camera failed")))
+            {
+                Ok(p) => self.dialog = Some(Dialog::Confirm(p)),
+                Err(e) => self.notice = e.to_string(),
+            }
+            return true;
+        }
+        self.scan.is_some()
+    }
     pub fn key(&mut self, key: Key) -> io::Result<()> {
+        if let Some(scan) = &self.scan {
+            if key == Key::Escape {
+                self.cancel_scan();
+            } else if key == Key::Tab {
+                scan.switch
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return Ok(());
+        }
         if let Some(editor) = &mut self.editor {
             if editor.key(key)? {
                 self.editor = None;
@@ -983,7 +1152,10 @@ impl<R: Readings> Apps<R> {
             return Ok(());
         }
         let len = match self.view {
-            View::Wifi => 1 + self.networks.len(),
+            View::Wifi if self.radio_on => {
+                2 + self.networks.len() + usize::from(self.camera_available)
+            }
+            View::Wifi => 1,
             View::WifiActions => 3,
             View::Power | View::Tools => 4,
             View::Settings => Row::list(self.group).len(),
@@ -1058,10 +1230,24 @@ impl<R: Readings> Apps<R> {
                     self.radio_on = on;
                     self.wifi = None;
                     if on {
+                        self.camera_available = crate::vpn::qr::available();
                         self.wifi = Some(Wifi::open()?);
                         self.connection()?.scan()?;
                     }
                     self.refresh_wifi()?;
+                }
+                View::Wifi if self.selected > self.networks.len() => {
+                    if self.selected == self.networks.len() + 1 {
+                        self.input.clear();
+                        self.reveal = false;
+                        self.dialog = Some(Dialog::Ssid);
+                    } else {
+                        let scan = crate::vpn::qr::Scan::default();
+                        self.scan = Some(scan.clone());
+                        self.scan_job = Some(std::thread::spawn(move || {
+                            Profile::from_qr(&crate::vpn::qr::scan(scan)?)
+                        }));
+                    }
                 }
                 View::Wifi => {
                     let n = &self.networks[self.selected - 1];
