@@ -37,6 +37,7 @@ impl Profile {
 pub struct Node {
     pub id: u32,
     pub label: String,
+    pub codec_jack: Option<bool>,
     pub profile: Option<Profile>,
     pub active: bool,
     pub pinned_usb: bool,
@@ -190,6 +191,19 @@ pub fn nodes(input: bool) -> io::Result<Vec<Node>> {
         nodes.push(Node {
             id,
             label: label.into(),
+            codec_jack: if name.starts_with("alsa_input.es8389.")
+                || name.starts_with("alsa_output.es8389.")
+            {
+                if jack.contains("values=on") {
+                    Some(true)
+                } else if jack.contains("values=off") {
+                    Some(false)
+                } else {
+                    None
+                }
+            } else {
+                None
+            },
             profile,
             pinned_usb: card.is_some_and(|p| p["device.bus"] == "usb")
                 && configured_node(&data, input) == Some(name),

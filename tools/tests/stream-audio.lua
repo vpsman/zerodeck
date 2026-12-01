@@ -58,7 +58,6 @@ timers[1]()
 files[stream] = false
 timers[1]()
 assert(scans == 4)
-print("stream audio policy passed")
 
 local order = { "internal", "usb", "bluetooth", "jack" }
 Conf = function() return {
@@ -75,3 +74,21 @@ assert(select("audio.sink", all) == "codec")
 assert(select("audio.sink", all, "bt") == "bt")
 files[jack] = true
 assert(select("audio.sink", all) == "usb")
+
+local codec_mic = "alsa_input.es8389.capture"
+local codec_out = "alsa_output.es8389.playback"
+cards[codec_mic], cards[codec_out] = cards.codec, cards.codec
+order = {"bluetooth", "usb", "jack", "internal"}
+local microphones, outputs = {codec_mic, "usb"}, {codec_out, "usb"}
+files["/data/zerodeck/jack-mic-pin"] = true
+assert(select("audio.source", microphones, codec_mic) == codec_mic)
+files[jack] = false
+assert(select("audio.source", microphones, codec_mic) == "usb")
+assert(select("audio.sink", outputs, codec_out) == "usb")
+files["/data/zerodeck/speaker-pin"] = true
+assert(select("audio.sink", outputs, codec_out) == codec_out)
+files[jack] = true
+assert(select("audio.sink", outputs, codec_out) == "usb")
+files["/data/zerodeck/jack-mic-pin"] = false
+assert(select("audio.source", microphones, codec_mic) == codec_mic)
+print("stream audio policy passed")

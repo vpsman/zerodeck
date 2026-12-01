@@ -49,10 +49,12 @@ impl Guard {
             return Err(io::Error::other("Cannot read PipeWire device preferences"));
         }
         let nodes: Vec<serde_json::Value> = serde_json::from_slice(&dump.stdout)?;
-        use zerodeck_stream::route_settings::{Settings, configured_node};
-        let codec_mic =
-            configured_node(&nodes, true).is_some_and(|s| s.starts_with("alsa_input.es8389."));
-        let codec_speaker = !plugged(&jack)
+        use zerodeck_stream::route_settings::{
+            JACK_MIC_PIN, SPEAKER_PIN, Settings, configured_node,
+        };
+        let codec_mic = std::path::Path::new(JACK_MIC_PIN).exists()
+            && configured_node(&nodes, true).is_some_and(|s| s.starts_with("alsa_input.es8389."));
+        let codec_speaker = std::path::Path::new(SPEAKER_PIN).exists()
             && configured_node(&nodes, false).is_some_and(|s| s.starts_with("alsa_output.es8389."));
         let flags = u64::from(Settings::load()?.speaker_enabled || codec_speaker)
             | (u64::from(codec_mic) << 1);

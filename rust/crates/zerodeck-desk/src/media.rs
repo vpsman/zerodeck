@@ -551,7 +551,12 @@ impl Media {
                 {
                     let id = n.id.to_string();
                     if key == Key::Enter {
+                        let jack = n.codec_jack;
+                        let input = self.page == Page::Mic;
                         self.audio_job(move || {
+                            if let Some(jack) = jack {
+                                zerodeck_stream::route_settings::remember_codec_port(input, jack)?;
+                            }
                             sound::run("wpctl", &["set-default", &id]).map(drop)
                         });
                     } else {
@@ -606,6 +611,7 @@ impl Media {
         .map(|(i, (s, v))| Node {
             id: i as u32,
             label: s.into(),
+            codec_jack: None,
             profile: (s == "Travel headset").then(|| sound::Profile {
                 card: "fixture".into(),
                 mode: if name == "audio-output-recovered" {

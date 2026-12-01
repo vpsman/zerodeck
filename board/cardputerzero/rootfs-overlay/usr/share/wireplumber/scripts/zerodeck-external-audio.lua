@@ -88,7 +88,14 @@ SimpleEventHook {
     local devices = source:call ("get-object-manager", "device")
     for _, node in ipairs (event:get_data ("available-nodes"):parse ()) do
       local name = node["node.name"]
-      if name == pin then
+      local pin_available = true
+      if input and name:match ("^alsa_input%.es8389%.") then
+        pin_available = current == "jack" or not GLib.access ("/data/zerodeck/jack-mic-pin", "f")
+      elseif not input and name:match ("^alsa_output%.es8389%.") then
+        local speaker_pin = GLib.access ("/data/zerodeck/speaker-pin", "f")
+        pin_available = (current == "jack" and not speaker_pin) or (current ~= "jack" and speaker_pin)
+      end
+      if name == pin and pin_available then
         event:set_data ("selected-node", name)
         return
       end

@@ -43,7 +43,8 @@ from plain headphones. The Mic Jack Switch is a routing control. A quiet
 recording alone cannot establish that a microphone is connected. During a
 stream, automatic mode keeps the codec on the internal mic even with a
 plug inserted. To use a headset microphone, insert the headset and select
-Headset jack mic in Settings. Normal automatic routing resumes on exit. See the
+Headset jack mic in Settings. Reselect a jack mic or speaker saved by an
+older desk once so the deck can remember the physical port. Normal automatic routing resumes on exit. See the
 [USB audio investigation](usb-audio-investigation.md).
 
 Settings → Microphone sends the selected input as 48 kHz mono 16-bit PCM.

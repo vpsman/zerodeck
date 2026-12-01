@@ -89,3 +89,20 @@ pub fn configured_node(data: &[serde_json::Value], input: bool) -> Option<&str> 
         .find(|m| m["subject"] == 0 && m["key"] == key)?["value"]["name"]
         .as_str()
 }
+
+// PipeWire persists a node name. The codec's two physical ports share it.
+pub const JACK_MIC_PIN: &str = "/data/zerodeck/jack-mic-pin";
+pub const SPEAKER_PIN: &str = "/data/zerodeck/speaker-pin";
+
+pub fn remember_codec_port(input: bool, jack: bool) -> io::Result<()> {
+    let path = Path::new(if input { JACK_MIC_PIN } else { SPEAKER_PIN });
+    if input == jack {
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, [])?;
+    } else if let Err(e) = fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    Ok(())
+}
