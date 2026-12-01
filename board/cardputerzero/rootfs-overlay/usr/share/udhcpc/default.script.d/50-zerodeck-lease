@@ -1,0 +1,26 @@
+#!/bin/sh
+# udhcpc passes interface, ip, mask, router, dns, domain, serverid and lease
+# in the environment.
+# shellcheck disable=SC2154
+# Called after Buildroot's default DHCP script applies an IPv4 lease.
+umask 022
+dir=/run/zerodeck
+case "$interface" in ''|*[!A-Za-z0-9_.-]*) exit 1;; esac
+dest=$dir/lease-$interface
+case "$1" in
+deconfig|nak) rm -f "$dest";;
+bound|renew)
+    mkdir -p "$dir" || exit 1
+    tmp=$(mktemp "$dest.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    # BusyBox exports mask (CIDR length) alongside the dotted subnet mask.
+    {
+        printf 'address=%s/%s\nrouter=%s\ndns=%s\n' "$ip" "$mask" "$router" "$dns"
+        printf 'domain=%s\nserver=%s\nseconds=%s\n' "${search:-$domain}" "$serverid" "$lease"
+        printf 'obtained=%s\n' "$(date +%s)"
+        printf 'obtained_utc=%s\n' "$(date -u '+%Y-%m-%d %H:%M:%S')"
+        read -r uptime rest < /proc/uptime
+        printf 'uptime=%s\n' "${uptime%%.*}"
+    } > "$tmp" && chmod 0644 "$tmp" && mv "$tmp" "$dest"
+    ;;
+esac

@@ -104,6 +104,11 @@ pub const NAMES: &[&str] = &[
     "wifi-empty",
     "wifi-scanning",
     "wifi",
+    "wifi-actions",
+    "wifi-off",
+    "ethernet",
+    "ethernet-lease",
+    "wifi-static",
     "wifi-password",
     "wifi-forget",
     "settings",
@@ -120,6 +125,8 @@ pub const NAMES: &[&str] = &[
     "date",
     "timezone",
     "about",
+    "tools",
+    "ping-host",
     "monitor",
     "files",
     "files-empty",
@@ -173,7 +180,8 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
             }
             "wifi" => {
                 app.state = "Workshop".into();
-                app.address = "192.168.1.17".into();
+                app.address = "192.0.2.17".into();
+                app.connected_id = Some(0);
                 app.view = View::Wifi;
                 app.networks = [
                     ("Workshop", Security::Mixed, -43, Some(0)),
@@ -188,8 +196,27 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
                 })
                 .into()
             }
-            "wifi-password" => {
+            "wifi-actions" => {
                 app.selected = 1;
+                app.connected_id = Some(0);
+                app.key(Key::Enter)?;
+            }
+            "wifi-off" => {
+                app.view = View::Wifi;
+                app.radio_on = false;
+                app.selected = 0;
+                app.state = "Wi-Fi off".into();
+            }
+            "ethernet" | "ethernet-lease" | "wifi-static" => {
+                app.view = View::IpSettings;
+                app.ip_page = Some(crate::ip_settings::Page::fixture(name));
+            }
+            "wifi-password" => {
+                app.ip_page = None;
+                app.view = View::Wifi;
+                app.radio_on = true;
+                app.state = "Workshop".into();
+                app.selected = 2;
                 app.key(Key::Enter)?;
                 for c in "secret".chars() {
                     app.key(Key::Text(c))?
@@ -197,12 +224,12 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
             }
             "wifi-forget" => {
                 app.key(Key::Escape)?;
-                app.selected = 0;
+                app.selected = 1;
                 app.key(Key::Backspace)?
             }
             "settings" => {
                 app.key(Key::Escape)?;
-                app.open(2)?;
+                app.open(6)?;
                 app.bt_status.value = Some("Not connected".into());
                 app.output_status.value = Some("Speaker".into());
                 app.mic_status.value = Some("Built-in mic".into());
@@ -269,15 +296,28 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
                 });
                 app.key(Key::Enter)?
             }
-            "monitor" => app.open(3)?,
-            "files" => app.open(4)?,
+            "tools" => app.open(4)?,
+            "ping-host" => {
+                app.selected = 2;
+                app.key(Key::Enter)?;
+            }
+            "monitor" => {
+                app.key(Key::Escape)?;
+                app.selected = 1;
+                app.key(Key::Enter)?;
+            }
+            "files" => {
+                app.key(Key::Escape)?;
+                app.selected = 0;
+                app.key(Key::Enter)?;
+            }
             "files-empty" => app.key(Key::Enter)?,
             "text" => {
                 app.key(Key::Escape)?;
                 app.selected = 6;
                 app.key(Key::Enter)?
             }
-            "power" => app.open(5)?,
+            "power" => app.open(7)?,
             "power-confirm" => {
                 app.selected = 2;
                 app.key(Key::Enter)?
@@ -292,5 +332,51 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
         app.draw(frame, palette);
         frame.png(&dir.join(format!("{name}.png")))?;
     }
+    Ok(())
+}
+
+#[test]
+fn launcher_and_settings_return_to_the_selected_item() -> io::Result<()> {
+    let mut app = Apps::new(Fixture, Settings::default());
+    for (shortcut, slot, view) in [('V', 5, View::Vpn), ('p', 7, View::Power)] {
+        app.key(Key::Text(shortcut))?;
+        assert!(app.view == view);
+        if view == View::Vpn {
+            app.vpn.fixture("vpn");
+        }
+        app.key(Key::Escape)?;
+        assert!(app.view == View::Home);
+        assert_eq!(app.home, slot);
+    }
+
+    app.key(Key::Text('s'))?;
+    app.select_setting(Row::Vpn);
+    app.key(Key::Enter)?;
+    assert!(app.view == View::Vpn);
+    app.vpn.fixture("vpn");
+    app.key(Key::Escape)?;
+    assert!(app.view == View::Settings && Row::list(app.group)[app.selected] == Row::Vpn);
+
+    app.key(Key::Escape)?;
+    app.key(Key::Text('o'))?;
+    for (index, view) in [
+        View::Files,
+        View::Monitor,
+        View::Diagnostic,
+        View::Diagnostic,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(app.view == View::Tools);
+        app.selected = index;
+        app.key(Key::Enter)?;
+        assert!(app.view == view);
+        app.key(Key::Escape)?;
+        assert!(app.view == View::Tools);
+        assert_eq!(app.selected, index);
+    }
+    app.key(Key::Escape)?;
+    assert!(app.view == View::Home && app.home == 4);
     Ok(())
 }

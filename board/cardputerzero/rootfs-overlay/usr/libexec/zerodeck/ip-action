@@ -1,0 +1,17 @@
+#!/bin/sh
+# Serialize changes to resolv.conf from either interface.
+exec 9>/run/zerodeck-resolver.lock
+flock -x 9 || exit 1
+case "$1" in
+static-dns)
+    shift
+    iface=$1
+    shift
+    tmp=$(mktemp) || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    awk -v iface="$iface" '!(NF >= 2 && $(NF-1) == "#" && $NF == iface)' /etc/resolv.conf > "$tmp"
+    for server do printf 'nameserver %s # %s\n' "$server" "$iface" >> "$tmp"; done
+    cat "$tmp" > /etc/resolv.conf
+    ;;
+*) exec /usr/share/udhcpc/default.script "$@";;
+esac

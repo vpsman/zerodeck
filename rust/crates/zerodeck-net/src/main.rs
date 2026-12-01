@@ -1,8 +1,8 @@
 //! `zerodeck-net`: wired networking. Every Ethernet interface (the board's
 //! SR9900A behind the USB hub, USB adapters) is brought up as it appears and
 //! configured while its cable is connected: DHCP by default, or static
-//! settings from /data/zerodeck/network. Wi-Fi (S41wifi) and the USB gadget
-//! link (S05usb-gadget) are left alone.
+//! settings from /data/zerodeck/network. S41wifi publishes the associated SSID for per-network Wi-Fi profiles.
+//! The USB gadget link (S05usb-gadget) is left alone.
 //!
 //! The onboard SR9900A sleeps only while its cable is out: it wakes itself
 //! when a cable is plugged in, but waking for every packet with a link up
@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-const CONFIG_DIR: &str = "/data/zerodeck/network";
+const IP_ACTION: &str = "/usr/libexec/zerodeck/ip-action";
 const SKIP: &[&str] = &["lo", "usb0"];
 /// USB ID of the board's SR9900A, whose wake on link change is tested.
 const ONBOARD: (&str, &str) = ("0fe6", "9900");
@@ -68,13 +68,12 @@ fn parse(text: &str) -> Mode {
     }
 }
 
-fn mode_for(ifname: &str) -> Mode {
-    for name in [ifname, "ethernet"] {
-        if let Ok(text) = fs::read_to_string(Path::new(CONFIG_DIR).join(name)) {
-            return parse(&text);
-        }
-    }
-    Mode::Dhcp
+fn mode_for(ifname: &str, ssid: Option<&str>) -> Mode {
+    let path = ssid.map_or_else(
+        || zerodeck_net::ethernet_profile(ifname),
+        zerodeck_net::wifi_profile,
+    );
+    fs::read_to_string(path).map_or(Mode::Dhcp, |text| parse(&text))
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -125,6 +124,7 @@ fn hostname() -> String {
 }
 
 struct Link {
+    ssid: Option<String>,
     mode: Mode,
     dhcp: Option<Child>,
 }
@@ -141,7 +141,7 @@ fn configure(ifname: &str, mode: &Mode) -> Option<Child> {
                 "-x",
                 &format!("hostname:{}", hostname()),
                 "-s",
-                "/usr/share/udhcpc/default.script",
+                IP_ACTION,
             ])
             .stdout(Stdio::null())
             .spawn()
@@ -155,14 +155,17 @@ fn configure(ifname: &str, mode: &Mode) -> Option<Child> {
             run(&["ip", "addr", "flush", "dev", ifname]);
             run(&["ip", "addr", "add", address, "dev", ifname]);
             if let Some(gw) = gateway {
-                run(&[
+                let mut args = vec![
                     "ip", "route", "replace", "default", "via", gw, "dev", ifname,
-                ]);
+                ];
+                if ifname == "wlan0" {
+                    args.extend(["metric", "600"]);
+                }
+                run(&args);
             }
-            if !dns.is_empty() {
-                let text: String = dns.iter().map(|d| format!("nameserver {d}\n")).collect();
-                let _ = fs::write("/etc/resolv.conf", text);
-            }
+            let mut args = vec![IP_ACTION, "static-dns", ifname];
+            args.extend(dns.iter().map(String::as_str));
+            run(&args);
             None
         }
     }
@@ -177,6 +180,8 @@ fn deconfigure(ifname: &str, link: &mut Link) {
         let _ = c.wait();
     }
     run(&["ip", "addr", "flush", "dev", ifname]);
+    run(&[IP_ACTION, "static-dns", ifname]);
+    let _ = fs::remove_file(format!("/run/zerodeck/lease-{ifname}"));
 }
 
 /// A netlink socket that wakes us on any link change.
@@ -229,17 +234,33 @@ fn main() {
     };
     let mut links: HashMap<String, Link> = HashMap::new();
     loop {
-        let present: Vec<String> = fs::read_dir("/sys/class/net")
+        let mut present: Vec<String> = fs::read_dir("/sys/class/net")
             .map(|d| {
                 d.filter_map(|e| e.ok()?.file_name().into_string().ok())
                     .filter(|n| wired(n))
                     .collect()
             })
             .unwrap_or_default();
+        let ssid = fs::read_to_string(zerodeck_net::ASSOCIATION)
+            .ok()
+            .map(|s| s.trim_end_matches('\n').to_string())
+            .filter(|s| !s.is_empty());
+        if ssid.is_some() && !Path::new(zerodeck_net::RADIO_OFF).exists() {
+            present.push("wlan0".into());
+        }
+        let association = |name: &str| {
+            if name == "wlan0" {
+                ssid.as_deref()
+            } else {
+                None
+            }
+        };
         // Gone, or cable out, or settings changed.
         for name in links.keys().cloned().collect::<Vec<_>>() {
-            let stale =
-                !present.contains(&name) || !carrier(&name) || links[&name].mode != mode_for(&name);
+            let stale = !present.contains(&name)
+                || !carrier(&name)
+                || links[&name].ssid.as_deref() != association(&name)
+                || links[&name].mode != mode_for(&name, association(&name));
             let dead_dhcp = links
                 .get_mut(&name)
                 .and_then(|l| l.dhcp.as_mut())
@@ -251,16 +272,18 @@ fn main() {
         }
         for name in &present {
             // Bring it up so the kernel reports carrier.
-            if read(format!("/sys/class/net/{name}/operstate")).as_deref() == Some("down")
+            if name != "wlan0"
+                && read(format!("/sys/class/net/{name}/operstate")).as_deref() == Some("down")
                 && !links.contains_key(name)
             {
                 run(&["ip", "link", "set", name, "up"]);
             }
             power_policy(name, carrier(name));
             if carrier(name) && !links.contains_key(name) {
-                let mode = mode_for(name);
+                let ssid = association(name).map(str::to_owned);
+                let mode = mode_for(name, ssid.as_deref());
                 let dhcp = configure(name, &mode);
-                links.insert(name.clone(), Link { mode, dhcp });
+                links.insert(name.clone(), Link { mode, dhcp, ssid });
             }
         }
         // Netlink wakes us on changes; the timeout also picks up settings edits.

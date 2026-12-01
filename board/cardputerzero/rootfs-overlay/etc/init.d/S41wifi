@@ -1,11 +1,22 @@
 #!/bin/sh
 # Wi-Fi: wpa_supplicant on wlan0 with its configuration on /data (so saved
-# networks survive A/B updates), and a wpa_cli action script that runs DHCP
-# while associated. The desk manages networks over the control socket.
+# networks survive A/B updates), and a wpa_cli action script that reports
+# associations to zerodeck-net. The desk manages networks over the control socket.
 
 CONF=/data/wpa_supplicant.conf
 PID=/var/run/wpa_supplicant.wlan0.pid
 ACTION_PID=/var/run/wpa_cli.wlan0.pid
+
+RADIO_OFF=/data/zerodeck/network/wifi-off
+radio() {
+    found=1
+    for node in /sys/class/rfkill/rfkill*; do
+        [ "$(cat "$node/type" 2>/dev/null)" = wlan ] || continue
+        echo "$1" > "$node/soft" || return 1
+        found=0
+    done
+    return "$found"
+}
 
 start() {
 	# brcmfmac registers wlan0 a few seconds into boot.
@@ -18,26 +29,43 @@ start() {
 		echo "S41wifi: no wlan0" >&2
 		return 0
 	fi
+	if [ -e "$RADIO_OFF" ]; then
+        radio 1
+        return
+    fi
+    radio 0 || return 1
 	if [ ! -s "$CONF" ]; then
 		umask 077
 		printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n' > "$CONF"
 	fi
 	ip link set wlan0 up
-	wpa_supplicant -B -i wlan0 -c "$CONF" -P "$PID"
+	wpa_supplicant -B -i wlan0 -c "$CONF" -P "$PID" || return 1
 	wpa_cli -B -i wlan0 -P "$ACTION_PID" -a /usr/libexec/zerodeck/wifi-action
 }
 
 stop() {
-	for p in "$ACTION_PID" "$PID" /var/run/udhcpc.wlan0.pid; do
+	for p in "$ACTION_PID" "$PID"; do
 		[ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null
 		rm -f "$p"
 	done
-	ip addr flush dev wlan0 2>/dev/null
+	rm -f /run/zerodeck/wifi-ssid
 }
 
 case "$1" in
+off)
+    mkdir -p /data/zerodeck/network && touch "$RADIO_OFF" || exit 1
+    if ! radio 1; then rm -f "$RADIO_OFF"; exit 1; fi
+    stop
+    ;;
+on)
+    if radio 0 && rm -f "$RADIO_OFF" && start; then exit 0; fi
+    touch "$RADIO_OFF"
+    radio 1
+    stop
+    exit 1
+    ;;
 start) start & ;;  # waits for wlan0; don't hold up boot
 stop) stop ;;
 restart) stop; sleep 1; start ;;
-*) echo "usage: $0 {start|stop|restart}" >&2; exit 1 ;;
+*) echo "usage: $0 {start|stop|restart|on|off}" >&2; exit 1 ;;
 esac

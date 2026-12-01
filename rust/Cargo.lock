@@ -1370,6 +1370,7 @@ dependencies = [
  "serde_json",
  "terminal",
  "ui",
+ "zerodeck-net",
  "zerodeck-stream",
 ]
 

@@ -12,14 +12,21 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 
 | Screen | Keys |
 |---|---|
-| Launcher | `G` Moonlight, `D` CodeDeck, `T` Terminal, `W` Wi-Fi, `S` Settings, `M` Monitor, `B` Files (browse), `P` Power; arrows and Enter |
+| Launcher | `D` CodeDeck, `G` Moonlight, `T` Terminal, `W` Wi-Fi, `O` Tools, `V` VPN, `S` Settings, `P` Power; arrows and Enter |
 | Terminal | Esc goes to the shell; Esc twice within 450 ms returns to the launcher and keeps the session. Shift+PgUp/PgDn scroll back. |
-| Wi-Fi | `R` scans, Up/Down select, Enter joins (asks for a passphrase on secured networks; Tab shows or hides it) or reconnects, Backspace or Delete, then Enter, forgets a saved network |
-| Settings | Bluetooth, Audio output, Volume, Brightness, Microphone and VPN appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate and About. |
+| Wi-Fi | Enter on Wi-Fi radio toggles it. `R` scans. Enter joins a network (asks for a passphrase on secured networks; Tab shows or hides it) or reconnects to a saved one. Enter on the connected network opens Disconnect, IP settings and Forget. Backspace or Delete, then Enter, also forgets a saved network. |
+| Settings | Bluetooth, Audio output, Volume, Brightness, Microphone, VPN and Ethernet appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate and About. |
 | Settings controls | F/Z/X/C work as menu arrows. Use Up/Down to select, Left/Right to adjust a value and Enter to open a page or editor. Esc returns to the row you opened. |
+| Tools | Select Files, Monitor, Ping or Traceroute with Up/Down and Enter. For Ping or Traceroute, type a host or IP address and press Enter. Esc stops the command and returns to Tools. |
 | Monitor | CPU per core, RAM, SoC temperature, battery, uptime, largest processes |
-| Files | Enter opens a directory or a text file; in the viewer, L pages up and M pages down (Up/Down and PgUp/PgDn also work); Esc goes back up |
+| Files | Enter opens a directory or a text file; in the viewer, L pages up and M pages down (Up/Down and PgUp/PgDn also work); Esc goes back up, then returns to Tools from the root directory |
 | Power | Lock, Sleep, Restart, Shut down; restart and shut down need a second Enter, Esc cancels |
+
+Open **Settings → Ethernet** for the wired link, or **Wi-Fi → connected network → IP settings** for the current wireless network. The page shows the link state and current address. Open **DHCP lease** for the assigned address and prefix, router, DNS servers, domain, DHCP server, lease duration, time obtained and time remaining.
+
+In **Mode**, use Left, Right or Enter to switch between DHCP and Static. For Static, enter an IPv4 address with its CIDR prefix. Gateway and space-separated DNS servers are optional. Choose **Save** to apply the profile within five seconds. Each Wi-Fi network has its own profile. Changing the wired address can interrupt an Ethernet session.
+
+Disconnect keeps the saved network. Select it again to reconnect. The radio setting survives sleep and restart.
 
 In Moonlight, select a host with Enter. Press A to add a host and type its
 address. Enter the displayed PIN on the host, or press Esc to cancel. Backspace
@@ -70,7 +77,7 @@ and blanks after 120 s. The default auto-lock and sleep delays are 5 and 15 minu
 Settings live in `/data/zerodeck/desk.conf` and the timezone in
 `/data/zerodeck/TZ`, so updates keep them. Wi-Fi goes through
 wpa_supplicant's control socket; `S41wifi` runs wpa_supplicant (saved
-networks in `/data/wpa_supplicant.conf`) and DHCP.
+networks in `/data/wpa_supplicant.conf`). `zerodeck-net` applies DHCP or the saved static profile when a link connects.
 
 On a PC, `cargo run -p zerodeck-desk -- --screenshot DIR` (in `rust/`)
 renders every screen with fixed readings; `cargo test` compares them with

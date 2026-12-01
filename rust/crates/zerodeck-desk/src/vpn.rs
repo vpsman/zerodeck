@@ -243,10 +243,10 @@ fn import(file: &str) -> Result<Data> {
         String::from_utf8(output.stdout).map_err(io::Error::other)?
     };
     Ok(Data::Review(
-        Form {
+        Box::new(Form {
             name,
             ..Form::from_config(&text)
-        },
+        }),
         Some(DropFile {
             name: file.into(),
             metadata: meta,
@@ -282,7 +282,7 @@ enum Page {
 enum Data {
     Servers(Vec<Server>),
     Files(Vec<String>),
-    Review(Form, Option<DropFile>),
+    Review(Box<Form>, Option<DropFile>),
     Generated(String, String),
     Saved(String, bool, Option<String>),
     Public(String),
@@ -352,7 +352,7 @@ impl Vpn {
                 Ok(Data::Servers(v)) => self.servers = v,
                 Ok(Data::Files(v)) => self.files = v,
                 Ok(Data::Review(f, file)) => {
-                    self.form = f;
+                    self.form = *f;
                     self.source = file;
                     self.page = Page::Form;
                     self.scan = None;
@@ -561,7 +561,8 @@ impl Vpn {
                         self.scan = Some(scan.clone());
                         self.page = Page::Camera;
                         self.start(move || {
-                            qr::scan(scan).map(|text| Data::Review(Form::from_config(&text), None))
+                            qr::scan(scan)
+                                .map(|text| Data::Review(Box::new(Form::from_config(&text)), None))
                         });
                     } else {
                         self.page = Page::Files;
@@ -650,12 +651,12 @@ impl Vpn {
                             self.start(move || {
                                 let text = vpn(&["show", &s.name], None)?;
                                 Ok(Data::Review(
-                                    Form {
+                                    Box::new(Form {
                                         name: s.name,
                                         public,
                                         saved: true,
                                         ..Form::from_config(&text)
-                                    },
+                                    }),
                                     None,
                                 ))
                             });

@@ -150,17 +150,28 @@ impl Wifi {
     fn cmd(&self, cmd: &str) -> io::Result<String> {
         exchange(&self.request, cmd)
     }
+    pub fn disconnect(&self) -> io::Result<()> {
+        self.cmd("DISCONNECT").map(drop)
+    }
     pub fn scan(&self) -> io::Result<()> {
         self.cmd("SCAN").map(drop)
     }
-    pub fn status(&self) -> io::Result<String> {
+    pub fn status(&self) -> io::Result<(String, Option<u32>)> {
         let s = self.cmd("STATUS")?;
         let val = |key: &str| s.lines().find_map(|l| l.strip_prefix(key));
-        Ok(match val("wpa_state=") {
-            Some("COMPLETED") => val("ssid=").unwrap_or("Connected"),
-            v => v.unwrap_or("Offline"),
-        }
-        .to_string())
+        let connected_id = if val("wpa_state=") == Some("COMPLETED") {
+            val("id=").and_then(|v| v.parse().ok())
+        } else {
+            None
+        };
+        Ok((
+            match val("wpa_state=") {
+                Some("COMPLETED") => val("ssid=").unwrap_or("Connected"),
+                v => v.unwrap_or("Offline"),
+            }
+            .to_string(),
+            connected_id,
+        ))
     }
     pub fn networks(&self) -> io::Result<Vec<Network>> {
         let mut rows = Vec::<Network>::new();
@@ -289,7 +300,7 @@ fn personal_network_transaction_and_events() {
         let commands = [
             ("ATTACH", "OK"),
             ("SCAN", "OK"),
-            ("STATUS", "ssid=Field\nwpa_state=COMPLETED"),
+            ("STATUS", "ssid=Field\nid=9\nwpa_state=COMPLETED"),
             (
                 "SCAN_RESULTS",
                 "bssid / frequency / signal / flags / ssid\n00:11:22:33:44:55\t2437\t-53\t[WPA2-SAE-CCMP][ESS]\tField",
@@ -307,6 +318,7 @@ fn personal_network_transaction_and_events() {
             ("SET_NETWORK 9 sae_password \"example pass\"", "OK"),
             ("SELECT_NETWORK 9", "OK"),
             ("SAVE_CONFIG", "OK"),
+            ("DISCONNECT", "OK"),
             ("SELECT_NETWORK 4", "OK"),
             ("SAVE_CONFIG", "OK"),
             ("REMOVE_NETWORK 4", "OK"),
@@ -346,11 +358,12 @@ fn personal_network_transaction_and_events() {
     let wifi = Wifi::connect(&path).unwrap();
     wifi.scan().unwrap();
     assert!(wifi.drain().unwrap());
-    assert_eq!(wifi.status().unwrap(), "Field");
+    assert_eq!(wifi.status().unwrap(), ("Field".into(), Some(9)));
     let rows = wifi.networks().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows[0].security == Security::Sae);
     wifi.join(&rows[0], "example pass").unwrap();
+    wifi.disconnect().unwrap();
     wifi.join(&rows[1], "").unwrap();
     wifi.forget(rows[1].saved.unwrap()).unwrap();
     assert!(wifi.join(&rows[0], "example pass").is_err());
