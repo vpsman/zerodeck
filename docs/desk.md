@@ -74,8 +74,10 @@ With no passcode set, press Enter. Boot starts at the desk after disk unlock.
 
 Under **Settings → Security → Lock passcode**, enter 4 to 128 printable characters twice. Spaces, symbols and case are preserved. To change or
 remove an existing passcode, enter the current passcode first. Submit an empty new passcode
-twice to remove it. A successful unlock upgrades an older numeric PIN to Argon2id. Five wrong attempts start a 30-second delay. Each further
-wrong attempt doubles the delay until a successful unlock.
+twice to remove it. A successful unlock upgrades an older numeric PIN to Argon2id. Four wrong attempts start a 30-second delay. A fifth wrong
+attempt locks the passcode out, here and in Settings: the lock screen shows "Too many attempts. Shut down to
+unlock." Switch the device off. The count lives in `/run`, so a reboot clears it, and booting asks for the disk
+passphrase. The delay counts time since boot, so changing the clock does not shorten it.
 
 Held keys repeat, Backspace and the arrows included: by default the first repeat comes after 400 ms, then 25 per second. Settings → System → Key repeat delay (150–1000 ms) and Key repeat rate (5–50 per second, or Off) tune it; the change applies at once, for every app, and is kept in `/data/zerodeck/desk.conf`.
 

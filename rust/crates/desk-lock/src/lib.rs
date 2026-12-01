@@ -109,8 +109,9 @@ impl Editor {
             Ok(true) if matches!(self.stage, Stage::Current) => self.stage = Stage::New,
             Ok(true) => return Some(true),
             Ok(false) => {
-                self.notice = match pin::wait() {
-                    Ok(n) if n > 0 => format!("Try again in {n} s"),
+                self.notice = match pin::throttle() {
+                    Ok(pin::Throttle::Wait(n)) => format!("Try again in {n} s"),
+                    Ok(pin::Throttle::LockedOut) => pin::LOCKED_OUT.into(),
                     _ => "Incorrect passcode".into(),
                 }
             }
@@ -201,14 +202,13 @@ fn draw(frame: &mut Frame, clock: &str, date: &str, prompt: &str, count: usize) 
         true,
     );
     c.text(160 - ui::body_width(date) / 2, 55, date, p.muted, false);
-    if prompt == "No stream" {
-        c.text(
-            160 - ui::body_width(prompt) / 2,
-            100,
-            prompt,
-            p.muted,
-            false,
-        );
+    if prompt == "No stream" || prompt == pin::LOCKED_OUT {
+        let color = if prompt == pin::LOCKED_OUT {
+            p.ink
+        } else {
+            p.muted
+        };
+        c.text(160 - ui::body_width(prompt) / 2, 100, prompt, color, false);
         return;
     }
     c.box_at(90, 87, 140, 31, 10, p.panel);
@@ -234,6 +234,14 @@ pub fn fixtures(dir: &Path) -> io::Result<()> {
         3,
     );
     frame.png(&dir.join("lock.png"))?;
+    draw(
+        &mut frame,
+        "14:37",
+        "Sunday, 29 November",
+        pin::LOCKED_OUT,
+        0,
+    );
+    frame.png(&dir.join("lock-shutdown.png"))?;
     for (name, stage) in [
         ("new", Stage::New),
         ("confirm", Stage::Confirm(Zeroizing::new("demo".into()))),
@@ -402,6 +410,7 @@ pub fn run(
     device::blank(blanked || sleep_requested)?;
     let mut power = None;
     let watch = input_watch()?;
+    let mut locked_out = false;
     loop {
         if power.is_none() && (sleep_requested || device::idle_lock(settings, last) == Some(true)) {
             typed = Entry::default();
@@ -448,13 +457,22 @@ pub fn run(
             }
             let (clock, day) = date.split_once('|').unwrap_or(("--:--", ""));
             let active = pin::configured();
-            let prompt = match (active, pin::wait()) {
+            let throttle = pin::throttle();
+            // The attempt is counted before its hash, so a running check
+            // would otherwise show the delay it might clear.
+            locked_out = job.is_none() && matches!(throttle, Ok(pin::Throttle::LockedOut));
+            let prompt = match (active, throttle) {
                 (Err(_), _) | (_, Err(_)) => "Passcode storage unavailable".into(),
-                (_, Ok(n)) if n > 0 => format!("Try again in {n} s"),
+                _ if job.is_some() => notice.clone(),
+                (_, Ok(pin::Throttle::LockedOut)) => pin::LOCKED_OUT.into(),
+                (_, Ok(pin::Throttle::Wait(n))) => format!("Try again in {n} s"),
                 _ if !notice.is_empty() => notice.clone(),
                 (Ok(true), _) => "Enter passcode".into(),
                 _ => "Press Enter to unlock".into(),
             };
+            if locked_out {
+                typed = Entry::default();
+            }
             let state = (date.clone(), prompt.clone(), typed.dots());
             let changed = previous.as_ref() != Some(&state);
             if changed {
@@ -552,7 +570,7 @@ pub fn run(
                     break;
                 }
             }
-            if job.is_some() {
+            if job.is_some() || locked_out {
                 continue;
             }
             if key == Key::Enter {

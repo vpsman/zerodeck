@@ -566,6 +566,7 @@ fn screenshot_fixtures() {
         "terminal",
         "scrollback",
         "lock",
+        "lock-shutdown",
         "lock-1920x1080",
         "lock-1280x720",
         "passcode-new",

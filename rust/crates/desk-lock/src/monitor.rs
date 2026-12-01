@@ -109,6 +109,8 @@ impl<'a> Scene<'a> {
         surface.text(body, self.date, 55., p.muted);
         if self.prompt == "No stream" {
             surface.text(body, self.prompt, 100., p.muted);
+        } else if self.prompt == crate::pin::LOCKED_OUT {
+            surface.text(body, self.prompt, 100., p.ink);
         } else {
             surface.cut_box(-70., 87., 140., 31., 10., p.panel);
             for i in 0..self.count {
