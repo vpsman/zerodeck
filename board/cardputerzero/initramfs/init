@@ -21,9 +21,10 @@ log() {
 }
 
 # A failed boot (the unlock screen exits, or a trial isn't unlocked in
-# time) resets the device. Exactly one caller does it: the first to get
-# here keeps the lock, saves the diagnostics, and resets; a second waits
-# for that reset.
+# time) resets the device. /tmp/failing is the one claim on how this boot
+# ends: the first failure to take it saves the diagnostics and resets, and
+# anything else waits for that reset. A successful unlock takes the same
+# claim (see below), so the trial timeout and an unlock can't both win.
 #
 # Test images save the diagnostics to the boot partition's logs/ first,
 # since nothing else survives the reset. Normal boots never write the boot
@@ -32,14 +33,15 @@ log() {
 # initramfs lines stay in the kernel log; S02zerodeck-update keeps them,
 # with the slot state, in /data/log/boot.log.) logs/ is made by
 # zerodeck-update install, so a failed boot never writes the root
-# directory that holds config.txt; without it, nothing is saved. The
-# card's write cache is flushed after unmounting (umount alone doesn't).
+# directory that holds config.txt; without it, nothing is saved, and the
+# partition is only ever mounted read-only. The card's write cache is
+# flushed after unmounting (umount alone doesn't).
 fail() {
 	log "failed: $*"
 	mkdir /tmp/failing 2>/dev/null || while :; do sleep 60; done
 	if [ -e /etc/zerodeck-test-image ] && [ -e /dev/mmcblk0p1 ] &&
-		mkdir -p /mnt/boot && mount -t vfat /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
-		if [ -d /mnt/boot/logs ]; then
+		mkdir -p /mnt/boot && mount -t vfat -o ro /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
+		if [ -d /mnt/boot/logs ] && mount -o remount,rw /mnt/boot 2>/dev/null; then
 			{
 				cat /tmp/initramfs.log
 				echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
@@ -126,19 +128,31 @@ log "unlocking"
 # An update on trial (booted from a slot that isn't the committed one) that
 # nobody unlocks within 5 minutes goes back to the committed slot: a reset
 # boots it, and the trial is one-shot. A normal boot waits for as long as
-# it takes.
+# it takes. If config.txt can't be read, the firmware's tryboot flag says
+# whether this is a trial.
 running=$(tr -d '\0' < /proc/device-tree/chosen/os_prefix 2>/dev/null)
+tryboot=$(tr -d '\0' < /proc/device-tree/chosen/bootloader/tryboot 2>/dev/null)
 committed=
+trial=
+TRIAL=
 if mkdir -p /mnt/cfg && mount -t vfat -o ro /dev/mmcblk0p1 /mnt/cfg 2>/dev/null; then
 	committed=$(sed -n 's/^os_prefix=//p' /mnt/cfg/config.txt | tail -n1)
 	umount /mnt/cfg
 fi
-if [ -n "$running" ] && [ -n "$committed" ] && [ "$running" != "$committed" ]; then
-	log "trial boot of $running (committed $committed): 5 minutes to unlock"
-	( sleep 300; [ -e /tmp/unlocked ] || fail "trial not unlocked in 5 minutes; back to $committed" ) &
+if [ -n "$committed" ]; then
+	[ -n "$running" ] && [ "$running" != "$committed" ] && trial=1
+else
+	[ -n "$tryboot" ] && trial=1
+fi
+if [ -n "$trial" ]; then
+	log "trial boot of ${running:-?} (committed ${committed:-?}): 5 minutes to unlock"
+	( sleep 300; [ -e /tmp/unlocked ] || fail "trial not unlocked in 5 minutes; back to the committed slot" ) &
 	TRIAL=$!
 fi
 zerodeck-unlock 2> /tmp/unlock.log || fail "zerodeck-unlock exited $?"
+# Claim how this boot ends (see fail). If the trial timeout got there first,
+# it is saving diagnostics and resetting: wait for that.
+mkdir /tmp/failing 2>/dev/null || while :; do sleep 60; done
 : > /tmp/unlocked
 log "unlocked"
 
@@ -151,8 +165,13 @@ stop_worker() {
 }
 stop_worker "$WIRED"
 stop_worker "$TRIAL"
+# The trial timer's sleep outlives its shell; nothing else sleeps now.
+killall sleep 2>/dev/null
 killall udhcpc udhcpd 2>/dev/null
 usleep 200000
+# The trial can't fire any more; a later failure (mounting the root) may
+# claim how the boot ends again.
+rmdir /tmp/failing
 
 # Hand wired links back clean for zerodeck-net.
 for n in /sys/class/net/*; do

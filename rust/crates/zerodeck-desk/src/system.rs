@@ -76,8 +76,35 @@ fn slots() -> io::Result<Slots> {
     Slots::parse(&status).ok_or_else(|| io::Error::other("Cannot read boot slots"))
 }
 /// Boot the other slot from now on; `zerodeck-update` reboots the device.
+/// It is never killed: a switch that has started changing the boot
+/// partition must finish. It refuses or fails within a few seconds (it
+/// gives up on a busy lock after 3 s); once it is rebooting it doesn't
+/// return, so still running after that means the restart is under way.
 pub fn switch_slot() -> io::Result<()> {
-    command(ui::device::timed("zerodeck-update", "30").arg("switch")).map(drop)
+    let mut child = Command::new("zerodeck-update")
+        .arg("switch")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            let mut msg = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                let _ = io::Read::read_to_string(&mut e, &mut msg);
+            }
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    msg.trim().trim_start_matches("zerodeck-update: ").to_string(),
+                ))
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
 }
 pub fn ip() -> String {
     interface_ip("wlan0")

@@ -394,16 +394,32 @@ fn wait_down(cfg: &Config, timeout: Duration) {
     }
 }
 
+fn boot_id(cfg: &Config) -> Result<String> {
+    Ok(cfg.device("cat /proc/sys/kernel/random/boot_id")?.trim().to_string())
+}
+
 fn reboot_and_wait(cfg: &Config, cmd: &str) -> Result<()> {
-    // The connection drops as the device reboots, so the exit status means nothing.
-    let _ = cfg.ssh(&cfg.target()).arg(as_root(cmd)).status();
+    let before = boot_id(cfg)?;
+    // On success the command doesn't return: the connection drops as the
+    // device reboots (ssh exits 255). Any other failure is the command's
+    // own, and its message has already gone to our stderr.
+    let status = cfg
+        .ssh(&cfg.target())
+        .arg(as_root(cmd))
+        .status()
+        .map_err(|e| format!("ssh: {e}"))?;
+    if let Some(code) = status.code().filter(|c| *c != 0 && *c != 255) {
+        return Err(format!("device: `{cmd}` failed (exit {code})"));
+    }
     wait_down(cfg, Duration::from_secs(60));
     eprintln!("waiting for the device to come back...");
-    if wait_up(cfg, Duration::from_secs(180)) {
-        Ok(())
-    } else {
-        Err("device did not come back within 3 minutes; power-cycle it (that always boots the committed slot)".into())
+    if !wait_up(cfg, Duration::from_secs(180)) {
+        return Err("device did not come back within 3 minutes; power-cycle it (that always boots the committed slot)".into());
     }
+    if boot_id(cfg)? == before {
+        return Err(format!("device: `{cmd}` did not reboot it"));
+    }
+    Ok(())
 }
 
 /// The version in a bundle's manifest (its first entry).
