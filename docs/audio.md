@@ -29,13 +29,21 @@ Choose a device in either menu to remember it across reconnects. Choose
 Automatic in that menu to clear the preference. USB cards use the normal
 ALSA hardware mixer when available. Only the ES8389 forces software volume.
 
-During Moonlight streams USB-C audio can glitch on this board. Automatic
-uses the 3.5 mm jack first, then a Bluetooth endpoint in the selected
-headset profile, then USB. The jack switch selects the external mic contact
-on insertion. Headphones without a microphone supply no signal there.
-The built-in speaker stays silent throughout the stream. Each direction
-keeps its explicit device preference, including a pinned USB headset.
-Normal automatic routing resumes on exit. See the
+During Moonlight streams USB-C audio can glitch on this board. Playback
+defaults to the 3.5 mm jack, Bluetooth, USB, then the optional speaker.
+Speaker fallback is off by default. Automatic capture uses Bluetooth when
+the selected headset profile provides a microphone, then USB, then the
+built-in mic. Each direction has its own Stream priority menu. An explicit
+available device takes precedence over that order.
+
+The board reports plug insertion through one GPIO. The ES8389 machine
+driver selects line 2 on insertion and line 1 on removal. The codec exposes
+no mic-load measurement or headset-button event to distinguish a headset
+from plain headphones. The Mic Jack Switch is a routing control. A quiet
+recording alone cannot establish that a microphone is connected. During a
+stream, automatic mode keeps the codec on the internal mic even with a
+plug inserted. To use a headset microphone, insert the headset and select
+Headset jack mic in Settings. Normal automatic routing resumes on exit. See the
 [USB audio investigation](usb-audio-investigation.md).
 
 Settings → Microphone sends the selected input as 48 kHz mono 16-bit PCM.

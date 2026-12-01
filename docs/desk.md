@@ -71,6 +71,14 @@ wrong attempt doubles the delay until a successful unlock.
 
 Held keys repeat, Backspace and the arrows included: by default the first repeat comes after 400 ms, then 25 per second. Settings → System → Key repeat delay (150–1000 ms) and Key repeat rate (5–50 per second, or Off) tune it; the change applies at once, for every app, and is kept in `/data/zerodeck/desk.conf`.
 
+Settings → Audio output and Settings → Microphone each have a Stream priority
+row. Select a route with Up or Down and move it earlier with Left or later
+with Right. On the playback page, Enter toggles Speaker fallback (off by
+default). The deck saves changes for the next stream. Playback starts with
+jack, Bluetooth, USB-C, then the optional speaker. Automatic capture skips
+the manual-only jack mic and tries Bluetooth, USB-C, then the built-in mic.
+Select an individual device on the parent page to override the order.
+
 Brightness, volume and mute keys work outside the lock screen. So do the volume and mute buttons on headsets (Bluetooth or USB) and external keyboards. During a Moonlight stream, play/pause, next, previous and stop go to the host, and volume stays on the device. The screen dims after 45 s
 and blanks after 120 s. The default auto-lock and sleep delays are 5 and 15 minutes. In Settings use Left and Right to adjust each delay. Auto-lock and sleep each support Never. The configuration keys `dim`, `blank`, `auto_lock` and `sleep` are in seconds. Zero disables auto-lock or sleep.
 

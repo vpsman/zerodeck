@@ -32,6 +32,8 @@ impl Field {
 }
 pub struct Media {
     pub page: Page,
+    routing: zerodeck_stream::route_settings::Settings,
+    ordering: bool,
     bt: Bluetooth,
     pair_screen: terminal::Screen,
     nodes: Vec<Node>,
@@ -53,6 +55,8 @@ impl Default for Media {
     fn default() -> Self {
         Self {
             page: Page::Output,
+            routing: Default::default(),
+            ordering: false,
             bt: Default::default(),
             pair_screen: Default::default(),
             nodes: vec![],
@@ -103,6 +107,8 @@ impl Media {
         Ok(())
     }
     pub fn open(&mut self, page: Page) -> io::Result<()> {
+        self.routing = zerodeck_stream::route_settings::Settings::load()?;
+        self.ordering = false;
         self.page = page;
         self.selected = 0;
         self.notice.clear();
@@ -209,6 +215,30 @@ impl Media {
         true
     }
     fn rows(&self) -> Vec<String> {
+        if self.ordering {
+            let input = self.page == Page::Mic;
+            let order = if input {
+                self.routing.microphone
+            } else {
+                self.routing.playback
+            };
+            let mut rows: Vec<_> = order
+                .iter()
+                .enumerate()
+                .map(|(i, r)| format!("{}. {}", i + 1, r.label(input)))
+                .collect();
+            if !input {
+                rows.push(format!(
+                    "Speaker fallback   {}",
+                    if self.routing.speaker_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                ));
+            }
+            return rows;
+        }
         if self.page == Page::Bluetooth {
             return [
                 format!("Power   {}", if self.bt.powered { "On" } else { "Off" }),
@@ -277,6 +307,7 @@ impl Media {
                 }
             }
         }
+        rows.push("Stream priority".into());
         rows
     }
     pub fn draw(&self, f: &mut linux_display::Frame, p: ui::Palette) {
@@ -310,6 +341,7 @@ impl Media {
         c.context(&ui::fit(
             if self.notice.is_empty() {
                 match self.page {
+                    _ if self.ordering => "Stream priority   Left/Right moves",
                     Page::Output | Page::Mic if self.nodes.iter().any(|n| n.pinned_usb) => {
                         "USB-C may glitch while streaming"
                     }
@@ -393,6 +425,51 @@ impl Media {
                 }
                 _ => {}
             }
+            return Ok(false);
+        }
+        let arrow = key.menu_arrow();
+        if self.ordering {
+            let input = self.page == Page::Mic;
+            let mut next = self.routing.clone();
+            let order = if input {
+                &mut next.microphone
+            } else {
+                &mut next.playback
+            };
+            let mut position = self.selected;
+            match arrow {
+                Key::Escape => {
+                    self.ordering = false;
+                    self.selected = self.rows().len() - 1;
+                }
+                Key::Up => self.selected = self.selected.saturating_sub(1),
+                Key::Down => self.selected = (self.selected + 1).min(self.rows().len() - 1),
+                Key::Enter | Key::Left | Key::Right if position == order.len() && !input => {
+                    next.speaker_enabled = !next.speaker_enabled;
+                    next.save()?;
+                    self.routing = next;
+                }
+                Key::Left | Key::Right => {
+                    if arrow == Key::Left {
+                        position = position.saturating_sub(1);
+                    } else {
+                        position = (position + 1).min(order.len() - 1);
+                    }
+                    order.swap(self.selected, position);
+                    next.save()?;
+                    self.routing = next;
+                    self.selected = position;
+                }
+                _ => {}
+            }
+            return Ok(false);
+        }
+        if arrow == Key::Enter
+            && self.page != Page::Bluetooth
+            && self.selected + 1 == self.rows().len()
+        {
+            self.ordering = true;
+            self.selected = 0;
             return Ok(false);
         }
         match key.menu_arrow() {
@@ -506,6 +583,7 @@ impl Media {
         } else {
             Page::Mic
         };
+        self.ordering = name.ends_with("-priority");
         self.bt.powered = true;
         self.bt.devices = vec![Device {
             name: "Studio headset".into(),
