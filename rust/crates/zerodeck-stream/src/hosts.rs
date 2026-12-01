@@ -86,6 +86,22 @@ impl Store {
         self.save(&hosts)
     }
 
+    pub fn change_address(&self, old: &str, new: &str) -> io::Result<()> {
+        if new.is_empty() || new.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(io::Error::other("Invalid host address"));
+        }
+        let mut hosts = self.load()?;
+        if old != new && hosts.iter().any(|h| h.address == new) {
+            return Err(io::Error::other("Address already saved"));
+        }
+        let host = hosts
+            .iter_mut()
+            .find(|h| h.address == old)
+            .ok_or_else(|| io::Error::other("Host no longer saved"))?;
+        host.address = new.into();
+        self.save(&hosts)
+    }
+
     pub fn remove(&self, address: &str) -> io::Result<()> {
         let mut hosts = self.load()?;
         hosts.retain(|h| h.address != address);
@@ -165,7 +181,19 @@ mod tests {
         assert_eq!(hosts[0].identity, b.identity);
         assert_eq!(hosts[0].name, "studio pc");
         assert_eq!(hosts[1].name, "renamed");
-        store.remove("studio").unwrap();
+        assert!(
+            store
+                .change_address(&hosts[0].address, &hosts[1].address)
+                .is_err()
+        );
+        assert_eq!(store.load().unwrap(), hosts);
+        store
+            .change_address(&hosts[0].address, "192.0.2.1")
+            .unwrap();
+        let mut expected = hosts;
+        expected[0].address = "192.0.2.1".into();
+        assert_eq!(store.load().unwrap(), expected);
+        store.remove("192.0.2.1").unwrap();
         assert_eq!(store.load().unwrap().len(), 1);
         let mode = fs::metadata(dir.join("hosts"))
             .unwrap()

@@ -94,6 +94,7 @@ pub const NAMES: &[&str] = &[
     "moon-settings",
     "moon-controls",
     "moon-add",
+    "moon-edit",
     "moon-pin",
     "moon-forget",
     "moon-loading",

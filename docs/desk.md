@@ -29,7 +29,11 @@ In **Mode**, use Left, Right or Enter to switch between DHCP and Static. For Sta
 Disconnect keeps the saved network. Select it again to reconnect. The radio setting survives sleep and restart.
 
 In Moonlight, select a host with Enter. Press A to add a host and type its
-address. Enter the displayed PIN on the host, or press Esc to cancel. Backspace
+address. Enter the displayed PIN on the host, or press Esc to cancel. Select a paired host and press E to edit its address. Enter checks the new
+address against the saved certificate. If the check succeeds, the host keeps its
+pairing and the list refreshes. If the host is unreachable or its certificate
+differs, press Enter to keep the address or Esc to revert. Keeping the address
+preserves the original certificate. Backspace
 or Delete opens the forget confirmation. Select Desktop or another app, or
 resume or quit a running app. Hold Esc for one second on the handheld or press
 Ctrl+Alt+Shift+Q to disconnect. Ctrl+Alt+L and the auto-lock timer lock both
