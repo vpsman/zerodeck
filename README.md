@@ -119,8 +119,9 @@ make linux-menuconfig    # kernel options (persist them in board/cardputerzero/l
 
 ### Accounts and private inputs
 
-Passwords and keys never live in the repo. The build reads them from the
-gitignored `local/` directory (or `$ZERODECK_LOCAL`):
+Passwords and keys never live in the repo. The build reads them from
+`$ZERODECK_LOCAL`, else the gitignored `local/` directory, else
+`~/.config/zerodeck/local` (which every worktree on the build host shares):
 
 | File | Effect |
 |---|---|
@@ -128,7 +129,9 @@ gitignored `local/` directory (or `$ZERODECK_LOCAL`):
 | `local/deck_authorized_keys` | SSH keys for `deck`, the owner's account |
 | `local/authorized_keys` | makes a **test image**: adds the `zdtest` automation account with these keys, and lets `zdctl` unlock the disk remotely |
 
-Without them, `root` and `deck` are locked, which is what CI images get.
+Without them, `root` and `deck` are locked and nobody can log in over SSH,
+so the build refuses to run unless you ask for that with
+`ZERODECK_LOCAL=none`. CI images are built that way.
 
 ## Flash and update
 

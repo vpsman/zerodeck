@@ -67,7 +67,29 @@ fi
 # or the public repo); without them root and deck are locked, which is what
 # CI images get. Homes live on /data (/home -> /data/home), and S01data
 # installs each user's authorized_keys from /etc/zerodeck/keys at boot.
-LOCAL="${ZERODECK_LOCAL:-$(dirname "$0")/../../local}"
+#
+# local/ is looked up as $ZERODECK_LOCAL, then the repo's local/, then
+# ~/.config/zerodeck/local, so every worktree on the build host finds it.
+# An image without them can't be logged into over SSH, and installing one
+# as an update locks the owner out, so finding none is an error unless
+# asked for: ZERODECK_LOCAL=none (implied in CI) builds the locked image.
+if [ -z "${ZERODECK_LOCAL}" ]; then
+	for dir in "$(dirname "$0")/../../local" "${HOME}/.config/zerodeck/local"; do
+		if [ -d "${dir}" ]; then
+			ZERODECK_LOCAL="${dir}"
+			break
+		fi
+	done
+fi
+if [ -z "${ZERODECK_LOCAL}" ] && [ "${CI}" = true ]; then
+	ZERODECK_LOCAL=none
+fi
+if [ -z "${ZERODECK_LOCAL}" ]; then
+	echo "post-build: no private inputs (local/ or ~/.config/zerodeck/local);" >&2
+	echo "post-build: set ZERODECK_LOCAL=none to build an image with locked accounts" >&2
+	exit 1
+fi
+LOCAL="${ZERODECK_LOCAL}"
 hash_for() {
 	sed -n "s/^$1://p" "${LOCAL}/account-hashes" 2>/dev/null | head -n1
 }
