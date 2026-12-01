@@ -214,7 +214,9 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
                 app.key(Key::Enter)?;
             }
             "wifi-confirm" => {
-                app.key(Key::Left)?;
+                for _ in 0..3 {
+                    app.key(Key::Down)?;
+                }
                 app.key(Key::Enter)?;
                 app.key(Key::Right)?;
                 app.key(Key::Enter)?;

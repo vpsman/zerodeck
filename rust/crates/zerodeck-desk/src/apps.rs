@@ -279,12 +279,26 @@ impl<R: Readings> Apps<R> {
                     Some(self.input.as_str()),
                     "Enter  Next",
                 ),
-                Dialog::Security(p) => (
-                    "Security",
-                    &*p.ssid,
-                    Some(p.security.form_name()),
-                    "Enter  Next",
-                ),
+                Dialog::Security(p) => {
+                    c.context(&format!("Security  -  {}", p.ssid));
+                    for (i, mode) in Security::PRESETS.into_iter().enumerate() {
+                        let y = 24 + i as i32 * 36;
+                        let active = mode == p.security;
+                        c.row(y, 33, active);
+                        c.text(
+                            15,
+                            y + 9,
+                            mode.form_name(),
+                            if active {
+                                palette.focus_ink
+                            } else {
+                                palette.ink
+                            },
+                            true,
+                        );
+                    }
+                    return;
+                }
                 Dialog::Hidden(p) => (
                     "Hidden network?",
                     &*p.ssid,
@@ -351,7 +365,7 @@ impl<R: Readings> Apps<R> {
             let hint = match (d, self.reveal) {
                 (Dialog::Password(_) | Dialog::Passphrase(_), false) => Some("Tab  Show"),
                 (Dialog::Password(_) | Dialog::Passphrase(_), true) => Some("Tab  Hide"),
-                (Dialog::Hidden(_) | Dialog::Security(_), _) => Some("Left / Right"),
+                (Dialog::Hidden(_), _) => Some("Left / Right"),
                 _ => None,
             };
             c.dialog_hint(
@@ -880,21 +894,19 @@ impl<R: Readings> Apps<R> {
             return Ok(());
         }
         let d = self.dialog.as_mut().unwrap();
-        if matches!(key, Key::Left | Key::Right) {
-            match d {
-                Dialog::Security(p) => {
-                    let modes = [
-                        Security::Open,
-                        Security::Psk,
-                        Security::Sae,
-                        Security::Mixed,
-                    ];
-                    let index = modes.iter().position(|v| *v == p.security).unwrap();
-                    p.security = modes[(index + if key == Key::Left { 3 } else { 1 }) % 4];
-                }
-                Dialog::Hidden(p) => p.hidden = !p.hidden,
-                _ => {}
+        match (d, key) {
+            (Dialog::Security(p), Key::Up | Key::Down) => {
+                let modes = Security::PRESETS;
+                let index = modes.iter().position(|v| *v == p.security).unwrap();
+                let next = if key == Key::Up {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(modes.len() - 1)
+                };
+                p.security = modes[next];
             }
+            (Dialog::Hidden(p), Key::Left | Key::Right) => p.hidden = !p.hidden,
+            _ => {}
         }
         let d = self.dialog.as_ref().unwrap();
         if key == Key::Enter {

@@ -15,7 +15,7 @@ impl Profile {
         }
         Ok(Self {
             ssid,
-            security: Security::Psk,
+            security: Security::PRESETS[0],
             password: String::new(),
             hidden: false,
         })

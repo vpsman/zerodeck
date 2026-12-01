@@ -19,6 +19,8 @@ pub enum Security {
     Unsupported,
 }
 impl Security {
+    pub const PRESETS: [Self; 4] = [Self::Sae, Self::Mixed, Self::Psk, Self::Open];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "Open",

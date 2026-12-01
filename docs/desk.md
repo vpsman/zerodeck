@@ -22,7 +22,7 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 | Files | Enter opens a directory or a text file; in the viewer, L pages up and M pages down (Up/Down and PgUp/PgDn also work); Esc goes back up, then returns to Tools from the root directory |
 | Power | Lock, Sleep, Restart, Shut down; restart and shut down need a second Enter, Esc cancels |
 
-On the Wi-Fi page, scroll past the network list to **Add network**. Enter the SSID, choose security with Left or Right, and select **Yes** for a hidden network. Tab shows or hides the passphrase. Confirm with Enter to save and try to join.
+On the Wi-Fi page, scroll past the network list to **Add network**. Enter the SSID, use Up or Down to choose WPA3 (the default), WPA2/WPA3, WPA2, or Open, press Enter, and select **Yes** for a hidden network. Tab shows or hides the passphrase. Confirm with Enter to save and try to join.
 
 With a camera connected, **Scan QR** reads Wi-Fi sharing codes. Check the network name and security before pressing Enter to join. Esc cancels. WEP codes are unsupported.
 
