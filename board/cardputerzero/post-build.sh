@@ -19,15 +19,8 @@ sed -i '/zerodeck-desk/d' "${TARGET_DIR}/etc/inittab"
 echo '::respawn:/bin/sh -c "PIPEWIRE_RUNTIME_DIR=/run/pipewire /usr/bin/zerodeck-desk 2>>/var/log/zerodeck-desk.log; sleep 2"' \
 	>> "${TARGET_DIR}/etc/inittab"
 
-# Login on the USB gadget's ACM port. The gadget, and so ttyGS0, only exists
-# once the switch has settled at Slave. The entry has no tty field: with one,
-# init opens the port itself before running anything and, while it's missing,
-# respawns a failing getty every second (two syslog lines each time). getty
-# opens the port; the loop waits for it, and the pause keeps a port that
-# exists but can't be opened from spinning.
-sed -i '/getty -L ttyGS0/d' "${TARGET_DIR}/etc/inittab"
-echo '::respawn:/bin/sh -c "while [ ! -e /dev/ttyGS0 ]; do sleep 5; done; sleep 2; exec /sbin/getty -L ttyGS0 0 vt100"' \
-	>> "${TARGET_DIR}/etc/inittab"
+# No USB gadget (dwc_otg is host only): drop its old console login.
+sed -i '/ttyGS0/d' "${TARGET_DIR}/etc/inittab"
 
 sed -i '/::respawn:\/usr\/bin\/zerodeck-bt-recovery/d' "${TARGET_DIR}/etc/inittab"
 echo '::respawn:/usr/bin/zerodeck-bt-recovery watch' >> "${TARGET_DIR}/etc/inittab"

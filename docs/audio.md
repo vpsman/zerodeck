@@ -17,10 +17,9 @@ The CM0 uses the Type 1YN Bluetooth firmware revision 0071.0017 and CVSD
 for headset calls. The board-specific firmware filename lets the kernel
 load it on each UART reset. [Murata firmware source](https://github.com/murata-wireless/cyw-bt-patch/blob/b7224044a019cf022027dc0903058cf2551d80ec/CYW4343A2_001.003.016.0071.0017.1YN.hcd)
 
-USB devices need the USB switch at Host. The controller stays on the
-generic dwc2 driver, which the USB link at Slave needs, and that driver
-handles USB audio poorly on this chip: some USB headsets crackle or reset.
-Prefer Bluetooth or the 3.5 mm jack.
+USB devices need the USB switch at Host. The controller runs the Pi's
+`dwc_otg` driver: the generic dwc2 driver crackled with USB audio, then
+stalled it until a reboot.
 
 In Host mode, the USB-A and left USB-C ports accept class-compliant USB
 headsets, microphones and DACs. Automatic output and Automatic input each

@@ -62,7 +62,7 @@ the public image.
 ## Test images
 
 Test images (built with `local/authorized_keys`) also accept the passphrase
-over the USB serial gadget, so `zdctl` can unlock a device after an update's
+over wired Ethernet, so `zdctl` can unlock a device after an update's
 reboot. Set `passphrase_file` in `~/.config/zerodeck/zdctl.conf` to a file
 that holds the passphrase. While the device waits at its unlock screen,
 `zdctl update`, `flash` and `wait` send the passphrase. An update on trial

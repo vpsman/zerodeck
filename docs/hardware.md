@@ -43,7 +43,7 @@ offset on the expander's gpiochip is n−1.
 | IMU | BMI270 + BMM150 | I2C1 | `bmi270_core/_i2c`, `bmc150_magn_bmi270` + `bmi270-init-data.fw` | bmi270_bmm150_overlay |
 | IR | | TX G12, RX G13 | in-tree `gpio-ir-tx`, `gpio-ir-recv` | stock |
 | Camera | IMX219 8 MP (camera-equipped units) | CSI | in-tree | `imx219` overlay, bcm2835-unicam (1640×1232 binned RAW10 for QR scanning) |
-| USB hub | GL852G | Host/Slave switch | | `dwc2` |
+| USB hub | GL852G | Host/Slave switch | | `dwc_otg` (host only) |
 | Ethernet | SR9900A (USB) | hub port 1 | `r8152` (USB ID `0fe6:9900`) | |
 
 Also exposed as `gpio-leds` by the overlay: `grove_fun` (G4, Grove UART/I2C
@@ -138,9 +138,11 @@ From the V0.6.1 schematic and M5Stack's photos, confirmed on hardware
   white key LEDs walk Aa, Fn, Sym while the M5IOE1 waits for Linux: they
   stop once the `m5ioe1` driver sets READY (register 0xB0).
 
-zerodeck's USB gadget (`S05usb-gadget`) shows up as `1d6b:0104` "zerodeck
-CardputerZero" with an ACM console (login on `ttyGS0`) and an NCM link:
-the device is 10.55.0.1/24, the host 10.55.0.2/24.
+The USB controller runs the Pi's `dwc_otg` driver, whose FIQ scheduler keeps
+USB audio clean. The generic `dwc2` driver crackled, then stalled
+isochronous transfers (`dwc2_hc_halt() Channel can't be halted`) until a
+reboot. `dwc_otg` is host only, so zerodeck has no USB gadget, and Slave
+only matters for USB boot.
 
 ## EXT header (2.54 mm, 14 pin)
 
