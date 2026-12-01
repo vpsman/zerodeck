@@ -29,7 +29,7 @@ const USAGE: &str = "usage: zdctl <command>
                              check it, then commit it or roll back
   rollback                   reboot into the committed slot
   wait [SECS]                wait until the device answers over ssh
-  logs                       kernel log and the boot record (slots, initramfs, guard)
+  logs                       kernel log, syslog and the boot record (slots, initramfs, guard)
   mem                        memory use, largest processes first
   screenshot OUT.png         capture the LCD framebuffer
   audio [--save REC.wav]     speaker-to-microphone loopback test
@@ -1144,7 +1144,7 @@ fn run(args: &[String]) -> Result<()> {
             print!(
                 "{}",
                 cfg.device(
-                    "dmesg; echo; echo '--- /data/log/boot.log'; tail -n 100 /data/log/boot.log 2>&1 || true"
+                    "dmesg; echo; echo '--- /data/log/messages'; tail -n 100 /data/log/messages 2>&1; echo; echo '--- /data/log/boot.log'; tail -n 100 /data/log/boot.log 2>&1; true"
                 )?
             );
             Ok(())

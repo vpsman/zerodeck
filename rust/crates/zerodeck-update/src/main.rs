@@ -32,6 +32,11 @@ const GUARD_SECS: u64 = 300;
 /// Held (flock) by every command for its whole run, so two never change or
 /// unmount the boot partition under each other.
 const LOCK: &str = "/run/zerodeck-update.lock";
+const BOOT_LOG: &str = "/data/log/boot.log";
+/// In a slot's directory: the slot has been committed, so it once came up
+/// healthy and `switch` may select it. Only commit writes it; install
+/// removes it first.
+const GOOD: &str = "committed";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -122,18 +127,61 @@ fn mounts() -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Take the command lock, waiting for whoever holds it.
-fn lock() -> Result<File> {
+/// Take the command lock: wait for it, or give up after `wait` (for the
+/// short commands, so a caller's timeout never kills one mid-change).
+fn lock(wait: Option<Duration>) -> Result<File> {
     let f = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(LOCK)
         .map_err(err(LOCK))?;
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!("{LOCK}: {}", io::Error::last_os_error()));
+    let deadline = wait.map(|w| std::time::Instant::now() + w);
+    let op = if wait.is_some() { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
+    while unsafe { libc::flock(f.as_raw_fd(), op) } != 0 {
+        let e = io::Error::last_os_error();
+        match deadline {
+            Some(d) if e.kind() == io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= d {
+                    return Err("busy: another zerodeck-update is running".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ if e.kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err(format!("{LOCK}: {e}")),
+        }
     }
     Ok(f)
+}
+
+/// Ask init to reboot, then keep the command lock until the reset: busybox
+/// `reboot` returns at once and shutdown takes a while, and no other
+/// command may change the slots in between.
+fn reboot() -> Result<()> {
+    run("reboot", &[])?;
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Append a line to the boot record (/data/log/boot.log, see
+/// S02zerodeck-update), so a slot change can be traced. Best effort.
+fn note(msg: &str) {
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    unsafe { libc::gmtime_r(&now, &mut t) };
+    let line = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z zerodeck-update {msg}\n",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec
+    );
+    if let Ok(mut f) = OpenOptions::new().append(true).open(BOOT_LOG) {
+        let _ = f.write_all(line.as_bytes());
+    }
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
@@ -219,6 +267,15 @@ impl BootMount {
         if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
             return Err(format!("syncing {BOOT}: {}", io::Error::last_os_error()));
         }
+        // FAT remounts itself read-only on an error, after which syncfs
+        // writes nothing and still succeeds.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatvfs(dir.as_raw_fd(), &mut st) } != 0 {
+            return Err(format!("{BOOT}: {}", io::Error::last_os_error()));
+        }
+        if st.f_flag & libc::ST_RDONLY != 0 {
+            return Err(format!("{BOOT} went read-only (a filesystem error)"));
+        }
         card.sync_all().map_err(err(format!("flushing {BOOT_DEV}")))
     }
 
@@ -299,13 +356,30 @@ fn slot_version(slot: Slot) -> String {
 /// is already on the card; a power cut leaves the old file or the new one.
 /// The file being replaced stays open until the new entry is on the card,
 /// so its clusters aren't freed (and reusable) before then.
+///
+/// The temporary name is always new: one left by a power cut may share its
+/// clusters with the file it was renamed over, so it is never reused,
+/// truncated or deleted.
 fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = File::create(&tmp).map_err(err(tmp.display()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let (tmp, mut f) = (0..1000)
+        .find_map(|n| {
+            let tmp = path.with_file_name(format!("{name}.new{n}"));
+            match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+                Ok(f) => Some(Ok((tmp, f))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(format!("{}: {e}", tmp.display()))),
+            }
+        })
+        .ok_or_else(|| format!("{}: no free temporary name", path.display()))??;
     f.write_all(data).map_err(err(tmp.display()))?;
     f.sync_all().map_err(err(tmp.display()))?;
     drop(f);
-    let replaced = File::open(path).ok();
+    let replaced = match File::open(path) {
+        Ok(f) => Some(f),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     fs::rename(&tmp, path).map_err(err(path.display()))?;
     fsync_path(path)?;
     fsync_path(path.parent().unwrap_or(Path::new(BOOT)))?;
@@ -393,20 +467,29 @@ fn install() -> Result<()> {
         return Err(format!("{} is mounted", target.root_dev()));
     }
 
+    note(&format!("install: replacing slot {}", target.name()));
     // The target slot stops being bootable (or switchable to) before its
-    // root is overwritten: drop its pending trial and its files, durably.
+    // root is overwritten: drop its pending trial, its committed mark (first,
+    // so a partial removal can't leave it) and its files, durably. Test
+    // images' initramfs logs failed boots into logs/; make it now, while
+    // writing the root directory is expected, not during a failing boot.
     drop_trial()?;
     let slot_dir = boot_path(target.name());
+    match fs::remove_file(good_path(target)) {
+        Ok(()) => fsync_path(&slot_dir)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", good_path(target).display())),
+    }
     match fs::remove_dir_all(&slot_dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             return Err(format!("{}: {e}", slot_dir.display()));
         }
         _ => {}
     }
-    boot.persist()?;
-
     let staging = boot_path(&format!(".new-{}", target.name()));
     let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(boot_path("logs")).map_err(err("/boot/logs"))?;
+    boot.persist()?;
     fs::create_dir_all(&staging).map_err(err(staging.display()))?;
 
     let stdin = io::stdin();
@@ -500,10 +583,15 @@ fn install() -> Result<()> {
     )?;
     write_replace(&staging.join("manifest"), text.as_bytes())?;
 
+    // Everything the slot needs is on the card before it gets a name, and
+    // the name before anything (tryboot.txt) points at it.
+    boot.persist()?;
     fs::rename(&staging, &slot_dir).map_err(err(slot_dir.display()))?;
-    fsync_path(Path::new(BOOT))?;
+    fsync_path(&slot_dir)?;
+    boot.persist()?;
     write_replace(&boot_path("tryboot.txt"), slot_config(target)?.as_bytes())?;
     boot.finish()?;
+    note(&format!("install: slot {} has {}, ready to try", target.name(), m.version));
     println!("installed {} into slot {}", m.version, target.name());
     Ok(())
 }
@@ -608,9 +696,8 @@ fn try_boot() -> Result<()> {
     let running = running_slot()?;
     {
         let _boot = BootMount::open(false)?;
-        let cfg = fs::read_to_string(boot_path("tryboot.txt"))
-            .map_err(|_| "nothing to try: no /boot/tryboot.txt (run install first)".to_string())?;
-        let slot = prefix_slot(&cfg).ok_or("tryboot.txt selects no slot")?;
+        let slot = pending_slot()?
+            .ok_or("nothing to try: no /boot/tryboot.txt (run install first)")?;
         if slot == running {
             return Err(format!(
                 "tryboot.txt selects the running slot {}",
@@ -622,15 +709,17 @@ fn try_boot() -> Result<()> {
             slot.name(),
             slot_version(slot)
         );
+        note(&format!("try: rebooting into slot {} ({}) once", slot.name(), slot_version(slot)));
     }
     set_tryboot_flag()?;
-    run("reboot", &[])
+    reboot()
 }
 
 fn commit() -> Result<()> {
     let running = running_slot()?;
     let boot = BootMount::open(true)?;
-    let already = committed_slot()? == running;
+    let previous = committed_slot()?;
+    let already = previous == running;
     if !already {
         write_replace(&boot_path("config.txt"), slot_config(running)?.as_bytes())?;
     }
@@ -640,9 +729,18 @@ fn commit() -> Result<()> {
     if !already || pending_slot()? == Some(running) {
         drop_trial()?;
     }
+    // Both the running slot and the one committed before it have come up
+    // healthy (the latter also covers slots committed before marks existed).
+    mark_good(running)?;
+    if !already && slot_version(previous) != "-" {
+        mark_good(previous)?;
+    }
     // Repeat the flush even when already committed: a commit interrupted
     // after its rename may not have reached the card.
     boot.finish()?;
+    if !already {
+        note(&format!("commit: slot {} ({})", running.name(), release_version()));
+    }
     if already {
         println!("slot {} is already committed", running.name());
     } else {
@@ -667,14 +765,15 @@ fn rollback() -> Result<()> {
         committed
     };
     println!("rebooting into committed slot {}", committed.name());
-    run("reboot", &[])
+    note(&format!("rollback: rebooting into committed slot {}", committed.name()));
+    reboot()
 }
 
 /// Make the other slot the default and reboot into it: a manual switch, e.g.
 /// back to the previous release. There is no trial: the firmware boots the
-/// other slot from now on. Refuses a slot that was never installed, and one
-/// whose install is still awaiting its trial (`pending`), since that slot
-/// has never come up healthy.
+/// other slot from now on. Refuses a slot that has never been committed (so
+/// never came up healthy): an install awaiting or past a failed trial, or
+/// one interrupted part way.
 fn switch() -> Result<()> {
     let target = running_slot()?.other();
     {
@@ -689,14 +788,45 @@ fn switch() -> Result<()> {
                 target.name()
             ));
         }
+        if !is_good(target)? {
+            return Err(format!(
+                "slot {} has never been committed; install and try it instead",
+                target.name()
+            ));
+        }
         if committed_slot()? != target {
             write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
         }
         drop_trial()?;
         boot.finish()?;
         println!("rebooting into slot {} ({version})", target.name());
+        note(&format!("switch: slot {} ({version}) is now the default; rebooting", target.name()));
     }
-    run("reboot", &[])
+    reboot()
+}
+
+fn good_path(slot: Slot) -> PathBuf {
+    boot_path(&format!("{}/{GOOD}", slot.name()))
+}
+
+/// Record that `slot` has been committed (see `GOOD`).
+fn mark_good(slot: Slot) -> Result<()> {
+    let path = good_path(slot);
+    if path.exists() {
+        return Ok(());
+    }
+    File::create(&path)
+        .and_then(|f| f.sync_all())
+        .map_err(err(path.display()))?;
+    fsync_path(&boot_path(slot.name()))
+}
+
+fn is_good(slot: Slot) -> Result<bool> {
+    match fs::metadata(good_path(slot)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", good_path(slot).display())),
+    }
 }
 
 /// A failed trial: remove tryboot.txt so a later `try` cannot boot it again.
@@ -737,17 +867,25 @@ fn status() -> Result<()> {
 /// After a tryboot, fall back to the committed slot unless someone commits
 /// within `secs`. Runs without the command lock while it waits, and decides
 /// under it, so a commit lands either before the decision or not at all.
+/// It fails closed: unless it can see that the running slot is committed,
+/// it reboots, which always boots config.txt's slot.
 fn guard(secs: u64) -> Result<()> {
     let running = running_slot()?;
     let committed = || -> Result<Slot> {
         let _boot = BootMount::open(false)?;
         committed_slot()
     };
-    if {
-        let _lock = lock()?;
-        committed()?
-    } == running
-    {
+    let on_trial = {
+        let _lock = lock(None)?;
+        match committed() {
+            Ok(c) => c != running,
+            Err(e) => {
+                eprintln!("zerodeck-update: guard: {e}; going by the tryboot flag");
+                tryboot_flag()
+            }
+        }
+    };
+    if !on_trial {
         return Ok(());
     }
     eprintln!(
@@ -755,23 +893,25 @@ fn guard(secs: u64) -> Result<()> {
         running.name()
     );
     std::thread::sleep(Duration::from_secs(secs));
-    let _lock = lock()?;
-    if committed()? == running {
-        return Ok(());
+    let _lock = lock(None);
+    match committed() {
+        Ok(c) if c == running => return Ok(()),
+        Ok(_) => {}
+        Err(e) => eprintln!("zerodeck-update: guard: {e}"),
     }
     eprintln!(
         "zerodeck-update: slot {} was not committed; rebooting",
         running.name()
     );
-    // Reboot whatever happens (still holding the lock): staying on an
-    // uncommitted slot is worse.
-    if let Ok(boot) = BootMount::open(true) {
-        let cleaned = drop_trial().and_then(|()| boot.finish());
-        if let Err(e) = cleaned {
-            eprintln!("zerodeck-update: clearing the trial: {e}");
+    match BootMount::open(true) {
+        Ok(boot) => {
+            if let Err(e) = drop_trial().and_then(|()| boot.finish()) {
+                eprintln!("zerodeck-update: clearing the trial: {e}");
+            }
         }
+        Err(e) => eprintln!("zerodeck-update: clearing the trial: {e}"),
     }
-    run("reboot", &[])
+    reboot()
 }
 
 const USAGE: &str = "usage: zerodeck-update <command>
@@ -788,10 +928,16 @@ const USAGE: &str = "usage: zerodeck-update <command>
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // guard takes the lock itself, only around its decisions.
+    // guard takes the lock itself, only around its decisions. install and
+    // reflash wait for it; the short commands (run by the desk under a kill
+    // timeout) give up quickly instead.
+    let wait = match args.first() {
+        Some(&("install" | "reflash")) => None,
+        _ => Some(Duration::from_secs(3)),
+    };
     let _lock = match args.first() {
         Some(&"guard") | None => None,
-        Some(_) => match lock() {
+        Some(_) => match lock(wait) {
             Ok(l) => Some(l),
             Err(e) => {
                 eprintln!("zerodeck-update: {e}");

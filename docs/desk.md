@@ -81,7 +81,7 @@ passphrase. The delay counts time since boot, so changing the clock does not sho
 
 Held keys repeat, Backspace and the arrows included: by default the first repeat comes after 400 ms, then 25 per second. Settings → System → Key repeat delay (150–1000 ms) and Key repeat rate (5–50 per second, or Off) tune it; the change applies at once, for every app, and is kept in `/data/zerodeck/desk.conf`.
 
-Settings → System → Boot slot shows the A/B slot that is running. Enter shows the other slot's release; confirming makes that slot the default and restarts into it (`zerodeck-update switch`). There is no trial boot: the device keeps booting the other slot until you switch back or install an update. A slot with nothing installed, or an update that hasn't passed its trial boot yet, is refused.
+Settings → System → Boot slot shows the A/B slot that is running. Enter shows the other slot's release; confirming makes that slot the default and restarts into it (`zerodeck-update switch`). There is no trial boot: the device keeps booting the other slot until you switch back or install an update. Only a slot that has been committed (came up healthy after an update) can be chosen; an update that hasn't passed its trial boot, one that was rolled back, or one interrupted part way is refused. Each switch is recorded in `/data/log/boot.log`.
 
 Settings → Audio output and Settings → Microphone each have a Stream priority
 row. Select a route with Up or Down and move it earlier with Left or later

@@ -5,20 +5,25 @@
 # Every boot also appends a record to /data/log/boot.log: the slot that
 # booted, the one config.txt selects, the tryboot flag, and the initramfs's
 # own log lines (from the kernel log, since the initramfs no longer writes
-# the boot partition on a normal boot). The guard's messages go there too.
-# It keeps the last 2000 lines.
+# the boot partition on a normal boot). The guard and every slot-changing
+# zerodeck-update command add their lines too. It keeps the last 2000 lines.
 
 LOG=/data/log/boot.log
 
 case "$1" in
 start)
+	# The guard first, and whether or not the log can be written: a trial
+	# boot must never lose its fallback to a full or read-only /data.
+	out=$LOG
+	{ : >> "$LOG"; } 2>/dev/null || out=/dev/null
+	/usr/bin/zerodeck-update guard 300 >> "$out" 2>&1 < /dev/null &
+	[ "$out" = "$LOG" ] || exit 0
 	{
 		echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) boot $(cat /proc/sys/kernel/random/boot_id)"
-		echo "$(grep -o 'zerodeck.root=[^ ]*' /proc/cmdline) $(zerodeck-update status 2>&1 | tr '\n' ' ')"
+		echo "$(grep -o 'zerodeck.root=[^ ]*' /proc/cmdline) $(timeout 10 /usr/bin/zerodeck-update status 2>&1 | tr '\n' ' ')"
 		dmesg | sed -n 's/.*initramfs: /initramfs: /p'
 	} >> "$LOG" 2>&1
-	tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
-	/usr/bin/zerodeck-update guard 300 >> "$LOG" 2>&1 < /dev/null &
+	tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG" || rm -f "$LOG.tmp"
 	;;
 stop) ;;
 *) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;
