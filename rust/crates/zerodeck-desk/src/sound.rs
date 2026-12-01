@@ -37,11 +37,25 @@ impl Profile {
 pub struct Node {
     pub id: u32,
     pub label: String,
+    pub codec_jack: Option<bool>,
     pub profile: Option<Profile>,
     pub active: bool,
+    pub pinned_usb: bool,
     pub volume: String,
     pub level: i32,
 }
+use zerodeck_stream::route_settings::configured_node;
+
+#[test]
+fn pins_are_directional() {
+    let metadata = serde_json::json!({"props":{"metadata.name":"default"}, "metadata":[
+        {"subject":0,"key":"default.audio.source","value":{"name":"automatic"}},
+        {"subject":0,"key":"default.configured.audio.sink","value":{"name":"usb"}}]});
+    let data = [metadata];
+    assert_eq!(configured_node(&data, false), Some("usb"));
+    assert_eq!(configured_node(&data, true), None);
+}
+
 pub fn nodes(input: bool) -> io::Result<Vec<Node>> {
     let data: Vec<Value> = serde_json::from_str(&run("pw-dump", &[])?)?;
     let default = run(
@@ -177,7 +191,22 @@ pub fn nodes(input: bool) -> io::Result<Vec<Node>> {
         nodes.push(Node {
             id,
             label: label.into(),
+            codec_jack: if name.starts_with("alsa_input.es8389.")
+                || name.starts_with("alsa_output.es8389.")
+            {
+                if jack.contains("values=on") {
+                    Some(true)
+                } else if jack.contains("values=off") {
+                    Some(false)
+                } else {
+                    None
+                }
+            } else {
+                None
+            },
             profile,
+            pinned_usb: card.is_some_and(|p| p["device.bus"] == "usb")
+                && configured_node(&data, input) == Some(name),
             active: default.starts_with(&format!("id {id},")),
             level: (level * 100.).round() as i32,
             volume: if volume.contains("MUTED") {

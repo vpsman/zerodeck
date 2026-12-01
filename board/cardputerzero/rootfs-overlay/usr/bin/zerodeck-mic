@@ -1,0 +1,13 @@
+#!/bin/sh
+# The microphone as raw PCM on stdout (48 kHz, mono, S16_LE), for hosts that
+# VBAN's UDP can't reach:
+#   ssh "$SSH_DESTINATION" zerodeck-mic > "$XDG_RUNTIME_DIR/zerodeck-mic"
+# It records the same input as VBAN send (the Communication role). PipeWire
+# runs as root, so the deck account runs this through sudo, without a
+# password for this command only (/etc/sudoers.d/zerodeck-mic). Arguments
+# are ignored. It stops when the reader goes away.
+[ "$(id -u)" = 0 ] || exec sudo -n /usr/bin/zerodeck-mic
+export PIPEWIRE_RUNTIME_DIR=/run/pipewire XDG_RUNTIME_DIR=/run/pipewire
+export PIPEWIRE_PROPS='{ media.role = Communication node.name = zerodeck.mic-pipe }'
+exec arecord -q -D pipewire -f S16_LE -r 48000 -c 1 -t raw \
+	--buffer-time=40000 --period-time=10000

@@ -73,6 +73,8 @@ pub const NAMES: &[&str] = &[
     "bt-pair",
     "audio-output",
     "audio-output-recovered",
+    "audio-output-priority",
+    "mic-priority",
     "microphone",
     "mic-host",
     "mic-port",
