@@ -22,6 +22,10 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 | Files | Enter opens a directory or a text file; in the viewer, L pages up and M pages down (Up/Down and PgUp/PgDn also work); Esc goes back up, then returns to Tools from the root directory |
 | Power | Lock, Sleep, Restart, Shut down; restart and shut down need a second Enter, Esc cancels |
 
+On the Wi-Fi page, scroll past the network list to **Add network**. Enter the SSID, use Up or Down to choose WPA3 (the default), WPA2/WPA3, WPA2, or Open, press Enter, and select **Yes** for a hidden network. Tab shows or hides the passphrase. Confirm with Enter to save and try to join.
+
+With a camera connected, **Scan QR** reads Wi-Fi sharing codes. Check the network name and security before pressing Enter to join. Esc cancels. WEP codes are unsupported.
+
 Open **Settings → Ethernet** for the wired link, or **Wi-Fi → connected network → IP settings** for the current wireless network. The page shows the link state and current address. Open **DHCP lease** for the assigned address and prefix, router, DNS servers, domain, DHCP server, lease duration, time obtained and time remaining.
 
 In **Mode**, use Left, Right or Enter to switch between DHCP and Static. For Static, enter an IPv4 address with its CIDR prefix. Gateway and space-separated DNS servers are optional. Choose **Save** to apply the profile within five seconds. Each Wi-Fi network has its own profile. Changing the wired address can interrupt an Ethernet session.

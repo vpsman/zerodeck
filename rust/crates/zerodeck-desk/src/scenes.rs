@@ -107,6 +107,9 @@ pub const NAMES: &[&str] = &[
     "wifi-empty",
     "wifi-scanning",
     "wifi",
+    "wifi-add-menu",
+    "wifi-add-security",
+    "wifi-confirm",
     "wifi-actions",
     "wifi-off",
     "ethernet",
@@ -199,7 +202,28 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
                 })
                 .into()
             }
+            "wifi-add-menu" => {
+                app.camera_available = true;
+                app.selected = app.networks.len() + 2;
+            }
+            "wifi-add-security" => {
+                app.selected -= 1;
+                app.key(Key::Enter)?;
+                for c in "Paper Lantern".chars() {
+                    app.key(Key::Text(c))?;
+                }
+                app.key(Key::Enter)?;
+            }
+            "wifi-confirm" => {
+                for _ in 0..3 {
+                    app.key(Key::Down)?;
+                }
+                app.key(Key::Enter)?;
+                app.key(Key::Right)?;
+                app.key(Key::Enter)?;
+            }
             "wifi-actions" => {
+                app.key(Key::Escape)?;
                 app.selected = 1;
                 app.connected_id = Some(0);
                 app.key(Key::Enter)?;

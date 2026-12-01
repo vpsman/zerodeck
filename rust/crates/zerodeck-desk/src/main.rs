@@ -122,6 +122,7 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
         let action = ui::device::idle_lock(&app.settings, last);
         if app.lock || app.asleep || action.is_some() {
             app.vpn.close_camera();
+            app.cancel_scan();
             idle.suspend();
             if !desk_lock::run(
                 &stop,
@@ -170,6 +171,7 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
             redraw = true;
         }
         redraw |= app.poll_clock();
+        redraw |= app.poll_scan();
         if let Some(change) = &mut app.change {
             redraw |= change.poll();
         }
@@ -259,7 +261,7 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
                     .then(|| last + Duration::from_secs(app.settings.auto_lock as u64)),
                 (matches!(app.view, View::Moonlight | View::Media | View::Vpn))
                     .then_some(now + Duration::from_millis(100)),
-                (app.view == View::Vpn && app.vpn.scanning())
+                (app.scan.is_some() || (app.view == View::Vpn && app.vpn.scanning()))
                     .then_some(now + Duration::from_millis(40)),
                 (!dimmed).then_some(dim),
                 timed.then_some(clock),
@@ -292,6 +294,7 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
         if fds[5].revents != 0 {
             let (mut client, _) = listener.accept()?;
             app.vpn.close_camera();
+            app.cancel_scan();
             idle.suspend();
             system::light(app.settings.brightness)?;
             system::blank(false)?;

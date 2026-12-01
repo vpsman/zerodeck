@@ -1,5 +1,5 @@
 mod form;
-mod qr;
+pub(crate) mod qr;
 use form::{Form, Item};
 use input::Key;
 use linux_display::Frame;
@@ -793,26 +793,7 @@ impl Vpn {
                 return;
             }
             Page::Camera => {
-                if let Some(img) = &self.preview {
-                    use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
-                    let x = (320 - img.width() as i32) / 2;
-                    let y = (150 - img.height() as i32).max(0) / 2;
-                    let _ = frame.draw_iter(img.enumerate_pixels().map(|(i, j, v)| {
-                        Pixel(
-                            Point::new(i as i32 + x, j as i32 + y),
-                            Rgb565::new(v[0] >> 3, v[1] >> 2, v[2] >> 3),
-                        )
-                    }));
-                    ui::Canvas(frame, p).text(
-                        10,
-                        151,
-                        "Enlarge the code and step back",
-                        p.muted,
-                        false,
-                    );
-                } else {
-                    c.text(10, 50, "Looking for camera...", p.ink, false);
-                }
+                qr::draw_preview(frame, p, self.preview.as_ref());
                 return;
             }
             Page::Reconnect(_) => "Apply changes?",

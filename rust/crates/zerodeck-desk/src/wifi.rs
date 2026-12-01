@@ -1,3 +1,5 @@
+mod profile;
+pub use profile::Profile;
 use std::{
     fs, io,
     os::{
@@ -17,6 +19,8 @@ pub enum Security {
     Unsupported,
 }
 impl Security {
+    pub const PRESETS: [Self; 4] = [Self::Sae, Self::Mixed, Self::Psk, Self::Open];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "Open",
@@ -24,6 +28,13 @@ impl Security {
             Self::Sae => "WPA3",
             Self::Mixed => "WPA2/3",
             Self::Unsupported => "Other",
+        }
+    }
+    pub fn form_name(self) -> &'static str {
+        match self {
+            Self::Psk => "WPA2",
+            Self::Mixed => "WPA2/WPA3",
+            s => s.name(),
         }
     }
     fn parse(flags: &str) -> Self {
@@ -221,28 +232,41 @@ impl Wifi {
             self.cmd(&format!("SELECT_NETWORK {id}"))?;
             return self.persist();
         }
-        if n.security == Security::Unsupported {
+        self.configure(n.security, password, &format!("P\"{}\"", n.ssid), None)
+    }
+    pub fn add(&self, p: &Profile) -> io::Result<()> {
+        p.validate()?;
+        self.configure(p.security, &p.password, &p.encoded_ssid(), Some(p.hidden))
+    }
+    fn configure(
+        &self,
+        security: Security,
+        password: &str,
+        ssid: &str,
+        hidden: Option<bool>,
+    ) -> io::Result<()> {
+        if security == Security::Unsupported {
             return Err(io::Error::other("Unsupported network security"));
         }
-        if matches!(n.security, Security::Psk | Security::Mixed)
+        if matches!(security, Security::Psk | Security::Mixed)
             && !(8..=63).contains(&password.len())
         {
             return Err(io::Error::other("Enter 8 to 63 characters"));
         }
-        if n.security == Security::Sae && password.is_empty() {
+        if security == Security::Sae && password.is_empty() {
             return Err(io::Error::other("Enter a passphrase"));
         }
         // WPA3 needs SAE in both wpa_supplicant and the driver. Without it,
         // mixed networks join as WPA2. Drivers whose firmware handles the
         // association (brcmfmac) report SAE in their driver flags, not in
         // the key management capability.
-        let sae = matches!(n.security, Security::Sae | Security::Mixed)
+        let sae = matches!(security, Security::Sae | Security::Mixed)
             && (self
                 .cmd("GET_CAPABILITY key_mgmt")?
                 .split_whitespace()
                 .any(|m| m == "SAE")
                 || self.cmd("DRIVER_FLAGS")?.lines().any(|f| f == "SAE"));
-        let security = match n.security {
+        let security = match security {
             Security::Sae if !sae => {
                 return Err(io::Error::other("WPA3-only networks are not supported"));
             }
@@ -255,7 +279,13 @@ impl Wifi {
             .map_err(io::Error::other)?;
         let set = |key: &str, value: &str| self.cmd(&format!("SET_NETWORK {id} {key} {value}"));
         let setup = (|| {
-            set("ssid", &format!("P\"{}\"", n.ssid))?;
+            set("ssid", ssid)?;
+            if hidden.is_some() && security != Security::Open {
+                set("proto", "RSN")?;
+            }
+            if hidden == Some(true) {
+                set("scan_ssid", "1")?;
+            }
             let mode = match security {
                 Security::Open => "NONE",
                 Security::Sae => "SAE",
@@ -330,7 +360,9 @@ fn personal_network_transaction_and_events() {
             ("GET_CAPABILITY key_mgmt", "NONE WPA-PSK"),
             ("DRIVER_FLAGS", "0000000000000001:\nAP"),
             ("ADD_NETWORK", "13"),
-            ("SET_NETWORK 13 ssid P\"Mixed\"", "OK"),
+            ("SET_NETWORK 13 ssid 4d69786564", "OK"),
+            ("SET_NETWORK 13 proto RSN", "OK"),
+            ("SET_NETWORK 13 scan_ssid 1", "OK"),
             ("SET_NETWORK 13 key_mgmt WPA-PSK", "OK"),
             ("SET_NETWORK 13 psk \"example pass\"", "OK"),
             ("SELECT_NETWORK 13", "OK"),
@@ -367,13 +399,13 @@ fn personal_network_transaction_and_events() {
     wifi.join(&rows[1], "").unwrap();
     wifi.forget(rows[1].saved.unwrap()).unwrap();
     assert!(wifi.join(&rows[0], "example pass").is_err());
-    let mixed = Network {
+    let mixed = Profile {
         ssid: "Mixed".into(),
         security: Security::Mixed,
-        signal: None,
-        saved: None,
+        password: "example pass".into(),
+        hidden: true,
     };
-    wifi.join(&mixed, "example pass").unwrap();
+    wifi.add(&mixed).unwrap();
     assert!(wifi.join(&rows[0], "example pass").is_err());
     worker.join().unwrap();
     fs::remove_file(path).unwrap();
