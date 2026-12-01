@@ -63,7 +63,8 @@ Screenshots are the repo's reference renders, made from sample data.
 ## Features
 
 - **Desk.** A launcher on the 320x170 LCD with a terminal, Wi-Fi, settings,
-  a system monitor, files and power controls. It has a PIN lock on the LCD and
+  VPN and power controls. Tools opens the file browser, system monitor,
+  ping and traceroute. It has a PIN lock on the LCD and
   HDMI, and dims, blanks, locks and sleeps after configurable idle times.
   See [docs/desk.md](docs/desk.md).
 - **CodeDeck**, an unofficial client for T3 Code. It reaches each T3

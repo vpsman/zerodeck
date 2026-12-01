@@ -146,6 +146,7 @@ rm -f "${TARGET_DIR}/etc/init.d/S35nftables"
 
 # System log on /data (rotated, 3 x 512 KiB), so a boot that went wrong can
 # be read afterwards, e.g. after a trial update fell back.
+mkdir -p "${TARGET_DIR}/etc/default"
 echo 'SYSLOGD_ARGS="-O /data/log/messages -s 512 -b 3"' > "${TARGET_DIR}/etc/default/syslogd"
 
 # ALSA through PipeWire: alsa-lib reads /etc/alsa/conf.d, PipeWire installs

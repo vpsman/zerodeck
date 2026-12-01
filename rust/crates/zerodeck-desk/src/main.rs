@@ -1,5 +1,6 @@
 mod apps;
 mod bluetooth;
+mod diagnostic;
 mod linux;
 mod media;
 mod moonlight;
@@ -174,6 +175,9 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
         if app.view == View::Vpn {
             redraw |= app.vpn.poll();
         }
+        if let Some(output) = &mut app.output {
+            redraw |= output.poll();
+        }
         if app.view == View::Moonlight {
             redraw |= app.moon.poll();
         }
@@ -234,6 +238,7 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
         let deadline = session.as_ref().and_then(|s| s.screen.sync_deadline());
         let mut wake = deadline;
         if app.editor.as_ref().is_some_and(desk_lock::Editor::busy)
+            || app.output.as_ref().is_some_and(diagnostic::Output::running)
             || app.clock_busy()
             || app.change.as_ref().is_some_and(passphrase::Change::busy)
         {

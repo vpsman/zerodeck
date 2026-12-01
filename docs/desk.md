@@ -12,13 +12,14 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 
 | Screen | Keys |
 |---|---|
-| Launcher | `G` Moonlight, `D` CodeDeck, `T` Terminal, `W` Wi-Fi, `S` Settings, `M` Monitor, `B` Files (browse), `P` Power; arrows and Enter |
+| Launcher | `D` CodeDeck, `G` Moonlight, `T` Terminal, `W` Wi-Fi, `O` Tools, `V` VPN, `S` Settings, `P` Power; arrows and Enter |
 | Terminal | Esc goes to the shell; Esc twice within 450 ms returns to the launcher and keeps the session. Shift+PgUp/PgDn scroll back. |
 | Wi-Fi | `R` scans, Up/Down select, Enter joins (asks for a passphrase on secured networks; Tab shows or hides it) or reconnects, Backspace or Delete, then Enter, forgets a saved network |
 | Settings | Bluetooth, Audio output, Volume, Brightness, Microphone and VPN appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate and About. |
 | Settings controls | F/Z/X/C work as menu arrows. Use Up/Down to select, Left/Right to adjust a value and Enter to open a page or editor. Esc returns to the row you opened. |
+| Tools | Select Files, Monitor, Ping or Traceroute with Up/Down and Enter. For Ping or Traceroute, type a host or IP address and press Enter. Esc stops the command and returns to Tools. |
 | Monitor | CPU per core, RAM, SoC temperature, battery, uptime, largest processes |
-| Files | Enter opens a directory or a text file; in the viewer, L pages up and M pages down (Up/Down and PgUp/PgDn also work); Esc goes back up |
+| Files | Enter opens a directory or a text file; in the viewer, L pages up and M pages down (Up/Down and PgUp/PgDn also work); Esc goes back up, then returns to Tools from the root directory |
 | Power | Lock, Sleep, Restart, Shut down; restart and shut down need a second Enter, Esc cancels |
 
 In Moonlight, select a host with Enter. Press A to add a host and type its

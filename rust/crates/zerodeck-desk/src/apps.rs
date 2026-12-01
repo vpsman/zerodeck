@@ -1,3 +1,4 @@
+use crate::diagnostic::{Diagnostic, Output};
 use crate::{
     system::{self, Readings, Settings},
     wifi::{Network, Security, Wifi},
@@ -15,6 +16,8 @@ pub enum View {
     Wifi,
     Vpn,
     Settings,
+    Tools,
+    Diagnostic,
     Monitor,
     Files,
     Power,
@@ -55,6 +58,9 @@ pub struct Apps<R> {
     pub vpn_status: Reading,
     pin_status: Reading,
     pub view: View,
+    diagnostic: Diagnostic,
+    pub output: Option<Output>,
+    vpn_return: View,
     pub vpn: crate::vpn::Vpn,
     pub media: crate::media::Media,
     pub moon: crate::moonlight::Picker,
@@ -97,6 +103,9 @@ impl<R: Readings> Apps<R> {
             vpn_status: Default::default(),
             pin_status: Default::default(),
             view: View::Home,
+            diagnostic: Diagnostic::Ping,
+            output: None,
+            vpn_return: View::Home,
             vpn: Default::default(),
             media: Default::default(),
             moon: Default::default(),
@@ -196,6 +205,15 @@ impl<R: Readings> Apps<R> {
         }
         if self.view == View::Media {
             self.media.draw(f, palette);
+            return;
+        }
+        if self.view == View::Diagnostic
+            && let Some(output) = &self.output
+        {
+            output
+                .screen
+                .draw_colors(f, Some((palette.ink, palette.paper)))
+                .unwrap();
             return;
         }
         let mut c = Canvas(f, palette);
@@ -409,8 +427,23 @@ impl<R: Readings> Apps<R> {
                     c.text(end - body_width(&value), y + 3, &value, detail, false);
                 }
             }
-            View::Power => {
-                for (i, name) in ["Lock", "Sleep", "Restart", "Shut down"].iter().enumerate() {
+            View::Diagnostic => c.dialog(
+                self.diagnostic.label(),
+                if self.notice.is_empty() {
+                    "Host or IP address"
+                } else {
+                    &self.notice
+                },
+                Some(&self.input),
+                "Enter  Run",
+            ),
+            View::Tools | View::Power => {
+                let names = if self.view == View::Tools {
+                    ["Files", "Monitor", "Ping", "Traceroute"]
+                } else {
+                    ["Lock", "Sleep", "Restart", "Shut down"]
+                };
+                for (i, name) in names.iter().enumerate() {
                     let y = top + 4 + i as i32 * 35;
                     c.panel(6, y, 308, 32, i == self.selected);
                     let fg = if i == self.selected {
@@ -617,18 +650,23 @@ impl<R: Readings> Apps<R> {
         }
         Ok(())
     }
+    fn open_vpn(&mut self, return_to: View) {
+        self.vpn_return = return_to;
+        self.view = View::Vpn;
+        self.vpn.open();
+    }
     pub fn open(&mut self, i: usize) -> io::Result<()> {
         self.home = i;
         self.selected = 0;
         self.view = [
-            View::Terminal,
-            View::Wifi,
-            View::Settings,
-            View::Monitor,
-            View::Files,
-            View::Power,
             View::CodeDeck,
             View::Moonlight,
+            View::Terminal,
+            View::Wifi,
+            View::Tools,
+            View::Vpn,
+            View::Settings,
+            View::Power,
         ][i];
         match self.view {
             View::Wifi => {
@@ -638,8 +676,7 @@ impl<R: Readings> Apps<R> {
                 self.refresh_wifi()?;
                 self.wifi.as_ref().unwrap().scan()?
             }
-            View::Monitor => self.monitor(),
-            View::Files => self.directory("/".into())?,
+            View::Vpn => self.open_vpn(View::Home),
             View::Settings => {
                 self.group = None;
                 self.refresh_summary();
@@ -720,10 +757,37 @@ impl<R: Readings> Apps<R> {
             }
             return Ok(());
         }
+        if self.view == View::Diagnostic {
+            if key == Key::Escape {
+                self.output = None;
+                self.notice.clear();
+                self.view = View::Tools;
+            } else if self.output.is_none() {
+                self.notice.clear();
+                match key {
+                    Key::Enter => match self.diagnostic.start(&self.input) {
+                        Ok(output) => self.output = Some(output),
+                        Err(e) => self.notice = e.to_string(),
+                    },
+                    Key::Text(c) if self.input.len() < 253 && c.is_ascii_graphic() => {
+                        self.input.push(c)
+                    }
+                    Key::Backspace => {
+                        self.input.pop();
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
         if self.view == View::Vpn {
             if self.vpn.key(key) {
-                self.refresh_summary();
-                self.view = View::Settings;
+                self.view = self.vpn_return;
+                if self.view == View::Settings {
+                    self.refresh_summary();
+                } else {
+                    self.clock();
+                }
             }
             return Ok(());
         }
@@ -759,7 +823,7 @@ impl<R: Readings> Apps<R> {
                 Key::Tab => self.home = (self.home + 1) % 8,
                 Key::Enter => self.open(self.home)?,
                 Key::Text(c) => {
-                    if let Some(i) = "twsmbpdg".find(c.to_ascii_lowercase()) {
+                    if let Some(i) = "dgtwovsp".find(c.to_ascii_lowercase()) {
                         self.open(i)?
                     }
                 }
@@ -781,6 +845,10 @@ impl<R: Readings> Apps<R> {
                 View::Text => self.view = View::Files,
                 View::Files if self.path.parent().is_some() => {
                     self.directory(self.path.parent().unwrap().into())?
+                }
+                View::Files | View::Monitor => {
+                    self.selected = usize::from(self.view == View::Monitor);
+                    self.view = View::Tools;
                 }
                 _ => {
                     self.view = View::Home;
@@ -808,7 +876,7 @@ impl<R: Readings> Apps<R> {
         }
         let len = match self.view {
             View::Wifi => self.networks.len(),
-            View::Power => 4,
+            View::Power | View::Tools => 4,
             View::Settings => Row::list(self.group).len(),
             View::Files => self.entries.len(),
             _ => 0,
@@ -834,6 +902,22 @@ impl<R: Readings> Apps<R> {
                 }
             }
             Key::Enter if len > 0 => match self.view {
+                View::Tools => match self.selected {
+                    0 => self.directory("/".into())?,
+                    1 => {
+                        self.monitor();
+                        self.view = View::Monitor;
+                    }
+                    i => {
+                        self.diagnostic = if i == 2 {
+                            Diagnostic::Ping
+                        } else {
+                            Diagnostic::Traceroute
+                        };
+                        self.input.clear();
+                        self.view = View::Diagnostic;
+                    }
+                },
                 View::Wifi => {
                     let n = &self.networks[self.selected];
                     if n.saved.is_some()
@@ -864,10 +948,7 @@ impl<R: Readings> Apps<R> {
                     }
                     Row::Passphrase => self.change = Some(Default::default()),
                     Row::Pin => self.editor = Some(desk_lock::Editor::open()?),
-                    Row::Vpn => {
-                        self.view = View::Vpn;
-                        self.vpn.open();
-                    }
+                    Row::Vpn => self.open_vpn(View::Settings),
                     row @ (Row::Bluetooth | Row::Output | Row::Mic) => {
                         use crate::media::Page;
                         self.view = View::Media;
