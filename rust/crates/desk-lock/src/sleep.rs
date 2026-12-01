@@ -55,3 +55,17 @@ impl Drop for Power {
         }
     }
 }
+
+#[test]
+fn sleep_preserves_a_user_blocked_radio() {
+    let path = std::env::temp_dir().join(format!("zerodeck-radio-test-{}", std::process::id()));
+    for initial in ["0", "1"] {
+        fs::write(&path, initial).unwrap();
+        let mut sleep = Power::default();
+        sleep.set(&path, "1").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1");
+        drop(sleep);
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+    }
+    fs::remove_file(path).unwrap();
+}

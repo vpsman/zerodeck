@@ -104,6 +104,11 @@ pub const NAMES: &[&str] = &[
     "wifi-empty",
     "wifi-scanning",
     "wifi",
+    "wifi-actions",
+    "wifi-off",
+    "ethernet",
+    "ethernet-lease",
+    "wifi-static",
     "wifi-password",
     "wifi-forget",
     "settings",
@@ -175,7 +180,8 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
             }
             "wifi" => {
                 app.state = "Workshop".into();
-                app.address = "192.168.1.17".into();
+                app.address = "-".into();
+                app.connected_id = Some(0);
                 app.view = View::Wifi;
                 app.networks = [
                     ("Workshop", Security::Mixed, -43, Some(0)),
@@ -190,8 +196,27 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
                 })
                 .into()
             }
-            "wifi-password" => {
+            "wifi-actions" => {
                 app.selected = 1;
+                app.connected_id = Some(0);
+                app.key(Key::Enter)?;
+            }
+            "wifi-off" => {
+                app.view = View::Wifi;
+                app.radio_on = false;
+                app.selected = 0;
+                app.state = "Wi-Fi off".into();
+            }
+            "ethernet" | "ethernet-lease" | "wifi-static" => {
+                app.view = View::IpSettings;
+                app.ip_page = Some(crate::ip_settings::Page::fixture(name));
+            }
+            "wifi-password" => {
+                app.ip_page = None;
+                app.view = View::Wifi;
+                app.radio_on = true;
+                app.state = "Workshop".into();
+                app.selected = 2;
                 app.key(Key::Enter)?;
                 for c in "secret".chars() {
                     app.key(Key::Text(c))?
@@ -199,7 +224,7 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
             }
             "wifi-forget" => {
                 app.key(Key::Escape)?;
-                app.selected = 0;
+                app.selected = 1;
                 app.key(Key::Backspace)?
             }
             "settings" => {

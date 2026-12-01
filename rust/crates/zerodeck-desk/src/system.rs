@@ -42,6 +42,9 @@ pub fn power(restart: bool) -> io::Result<()> {
     Err(io::Error::last_os_error())
 }
 pub fn ip() -> String {
+    interface_ip("wlan0")
+}
+pub fn interface_ip(iface: &str) -> String {
     let mut first = std::ptr::null_mut();
     unsafe {
         if libc::getifaddrs(&mut first) != 0 {
@@ -52,7 +55,7 @@ pub fn ip() -> String {
         while let Some(a) = cur.as_ref() {
             if !a.ifa_addr.is_null()
                 && (*a.ifa_addr).sa_family == libc::AF_INET as libc::sa_family_t
-                && CStr::from_ptr(a.ifa_name).to_bytes() == b"wlan0"
+                && CStr::from_ptr(a.ifa_name).to_bytes() == iface.as_bytes()
             {
                 let addr = &*a.ifa_addr.cast::<libc::sockaddr_in>();
                 result = Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).to_string();

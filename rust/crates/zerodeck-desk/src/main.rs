@@ -1,6 +1,7 @@
 mod apps;
 mod bluetooth;
 mod diagnostic;
+mod ip_settings;
 mod linux;
 mod media;
 mod moonlight;
@@ -172,6 +173,9 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
         if let Some(change) = &mut app.change {
             redraw |= change.poll();
         }
+        if let Some(page) = &mut app.ip_page {
+            redraw |= page.tick();
+        }
         if app.view == View::Vpn {
             redraw |= app.vpn.poll();
         }
@@ -260,6 +264,9 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
                 (!dimmed).then_some(dim),
                 timed.then_some(clock),
                 (app.view == View::Monitor).then_some(monitor),
+                app.ip_page
+                    .is_some()
+                    .then_some(now + Duration::from_secs(1)),
             ]
             .into_iter()
             .flatten()
@@ -349,7 +356,8 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
             {
                 app.wifi = None;
                 app.networks.clear();
-                app.state = "Offline".into();
+                app.connected_id = None;
+                app.state = if app.radio_on { "Offline" } else { "Wi-Fi off" }.into();
                 redraw = true;
             }
         }

@@ -14,6 +14,8 @@ pub enum View {
     Moonlight,
     Media,
     Wifi,
+    WifiActions,
+    IpSettings,
     Vpn,
     Settings,
     Tools,
@@ -68,6 +70,10 @@ pub struct Apps<R> {
     pub settings: Settings,
     pub readings: R,
     pub wifi: Option<Wifi>,
+    pub radio_on: bool,
+    pub connected_id: Option<u32>,
+    pub action_network: Option<Network>,
+    pub ip_page: Option<crate::ip_settings::Page>,
     pub state: String,
     pub address: String,
     pub networks: Vec<Network>,
@@ -113,6 +119,10 @@ impl<R: Readings> Apps<R> {
             settings,
             readings,
             wifi: None,
+            radio_on: !std::path::Path::new(zerodeck_net::RADIO_OFF).exists(),
+            connected_id: None,
+            action_network: None,
+            ip_page: None,
             state: "Offline".into(),
             address: "-".into(),
             networks: vec![],
@@ -163,14 +173,29 @@ impl<R: Readings> Apps<R> {
         false
     }
     pub fn refresh_wifi(&mut self) -> io::Result<()> {
+        if !self.radio_on {
+            self.state = "Wi-Fi off".into();
+            self.address = "-".into();
+            self.networks.clear();
+            self.connected_id = None;
+            if self.view == View::Wifi {
+                self.selected = 0;
+            }
+            return Ok(());
+        }
         self.address = system::ip();
         if let Some(w) = &self.wifi {
-            self.state = w.status()?;
+            (self.state, self.connected_id) = w.status()?;
             if self.view == View::Wifi {
-                let old = self.networks.get(self.selected).map(|n| n.ssid.clone());
+                let old = self
+                    .selected
+                    .checked_sub(1)
+                    .and_then(|i| self.networks.get(i))
+                    .map(|n| n.ssid.clone());
                 self.networks = w.networks()?;
                 self.selected = old
                     .and_then(|s| self.networks.iter().position(|n| n.ssid == s))
+                    .map(|i| i + 1)
                     .unwrap_or(0);
             }
         }
@@ -297,6 +322,33 @@ impl<R: Readings> Apps<R> {
             View::Home => c.text(8, 32, "Press a key to continue", palette.ink, false),
             View::Vpn => self.vpn.draw(f),
             View::Moonlight => self.moon.draw(&mut c),
+            View::IpSettings => self.ip_page.as_ref().unwrap().draw(f, palette),
+            View::WifiActions => {
+                if self.notice.is_empty()
+                    && let Some(n) = &self.action_network
+                {
+                    c.context(&fit(&n.ssid, 295, false));
+                }
+                for (i, name) in ["Disconnect", "IP settings", "Forget"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let y = 28 + 34 * i as i32;
+                    let active = self.selected == i;
+                    c.row(y, 31, active);
+                    c.text(
+                        15,
+                        y + 8,
+                        name,
+                        if active {
+                            palette.focus_ink
+                        } else {
+                            palette.ink
+                        },
+                        true,
+                    );
+                }
+            }
             View::Wifi => {
                 if self.notice.is_empty() {
                     c.context(&format!(
@@ -304,6 +356,24 @@ impl<R: Readings> Apps<R> {
                         fit(&self.state, 292 - body_width(&self.address), false),
                         self.address
                     ));
+                }
+                let active = self.selected == 0;
+                c.row(23, 26, active);
+                let ink = if active {
+                    palette.focus_ink
+                } else {
+                    palette.ink
+                };
+                c.text(14, 28, "Wi-Fi radio", ink, false);
+                c.text(
+                    274,
+                    28,
+                    if self.radio_on { "On" } else { "Off" },
+                    ink,
+                    false,
+                );
+                if !self.radio_on {
+                    return;
                 }
                 if self.networks.is_empty() {
                     let scanning = self.state == "SCANNING";
@@ -331,9 +401,9 @@ impl<R: Readings> Apps<R> {
                     );
                 }
                 let start = self.selected.saturating_sub(3);
-                for (i, n) in self.networks.iter().enumerate().skip(start).take(4) {
-                    let y = 24 + (i - start) as i32 * 36;
-                    let active = i == self.selected;
+                for (i, n) in self.networks.iter().enumerate().skip(start).take(3) {
+                    let y = 53 + (i - start) as i32 * 38;
+                    let active = i + 1 == self.selected;
                     c.row(y, 34, active);
                     c.signal(14, y + 10, n.signal, active);
                     c.text(
@@ -360,7 +430,17 @@ impl<R: Readings> Apps<R> {
                         false,
                     );
                     if n.saved.is_some() {
-                        c.text(235, y + 17, "Saved", detail, false);
+                        c.text(
+                            235,
+                            y + 17,
+                            if n.saved == self.connected_id {
+                                "Connected"
+                            } else {
+                                "Saved"
+                            },
+                            detail,
+                            false,
+                        );
                     }
                 }
             }
@@ -650,6 +730,19 @@ impl<R: Readings> Apps<R> {
         }
         Ok(())
     }
+    fn return_to_wifi(&mut self) -> io::Result<()> {
+        self.view = View::Wifi;
+        self.selected = 0;
+        self.refresh_wifi()?;
+        if let Some(n) = self.action_network.take() {
+            self.selected = self
+                .networks
+                .iter()
+                .position(|row| row.ssid == n.ssid)
+                .map_or(0, |i| i + 1);
+        }
+        Ok(())
+    }
     fn open_vpn(&mut self, return_to: View) {
         self.vpn_return = return_to;
         self.view = View::Vpn;
@@ -669,7 +762,7 @@ impl<R: Readings> Apps<R> {
             View::Power,
         ][i];
         match self.view {
-            View::Wifi => {
+            View::Wifi if self.radio_on => {
                 if self.wifi.is_none() {
                     self.wifi = Some(Wifi::open()?)
                 }
@@ -757,6 +850,20 @@ impl<R: Readings> Apps<R> {
             }
             return Ok(());
         }
+        if self.view == View::IpSettings {
+            let page = self.ip_page.as_mut().unwrap();
+            if page.key(key) {
+                if page.wireless {
+                    self.view = View::WifiActions;
+                    self.selected = 1;
+                } else {
+                    self.view = View::Settings;
+                    self.select_setting(Row::Ethernet);
+                }
+                self.ip_page = None;
+            }
+            return Ok(());
+        }
         if self.view == View::Diagnostic {
             if key == Key::Escape {
                 self.output = None;
@@ -833,6 +940,7 @@ impl<R: Readings> Apps<R> {
         }
         if key == Key::Escape {
             match self.view {
+                View::WifiActions => self.return_to_wifi()?,
                 View::About => {
                     self.view = View::Settings;
                     self.select_setting(Row::About)
@@ -875,7 +983,8 @@ impl<R: Readings> Apps<R> {
             return Ok(());
         }
         let len = match self.view {
-            View::Wifi => self.networks.len(),
+            View::Wifi => 1 + self.networks.len(),
+            View::WifiActions => 3,
             View::Power | View::Tools => 4,
             View::Settings => Row::list(self.group).len(),
             View::Files => self.entries.len(),
@@ -887,15 +996,15 @@ impl<R: Readings> Apps<R> {
             Key::Left | Key::Right if self.view == View::Settings => {
                 self.adjust(Row::list(self.group)[self.selected], key == Key::Right)?
             }
-            Key::Text('r' | 'R') if self.view == View::Wifi => {
+            Key::Text('r' | 'R') if self.view == View::Wifi && self.radio_on => {
                 self.wifi = Some(Wifi::open()?);
                 self.refresh_wifi()?;
                 self.connection()?.scan()?
             }
-            Key::Backspace | Key::Delete if self.view == View::Wifi => {
+            Key::Backspace | Key::Delete if self.view == View::Wifi && self.selected > 0 => {
                 if let Some(n) = self
                     .networks
-                    .get(self.selected)
+                    .get(self.selected.saturating_sub(1))
                     .filter(|n| n.saved.is_some())
                 {
                     self.dialog = Some(Dialog::Forget(n.clone()))
@@ -918,8 +1027,50 @@ impl<R: Readings> Apps<R> {
                         self.view = View::Diagnostic;
                     }
                 },
+                View::WifiActions => {
+                    let n = self.action_network.as_ref().unwrap().clone();
+                    match self.selected {
+                        0 => {
+                            if self.connection()?.status()?.1 != n.saved {
+                                return Err(io::Error::other("Network is no longer connected"));
+                            }
+                            self.connection()?.disconnect()?;
+                            self.return_to_wifi()?;
+                        }
+                        1 => {
+                            self.ip_page = Some(crate::ip_settings::Page::open(Some(&n.ssid))?);
+                            self.view = View::IpSettings;
+                        }
+                        _ => {
+                            self.return_to_wifi()?;
+                            self.dialog = Some(Dialog::Forget(n));
+                        }
+                    }
+                }
+                View::Wifi if self.selected == 0 => {
+                    let on = !self.radio_on;
+                    let status = std::process::Command::new("/etc/init.d/S41wifi")
+                        .arg(if on { "on" } else { "off" })
+                        .status()?;
+                    if !status.success() {
+                        return Err(io::Error::other("Could not switch Wi-Fi radio"));
+                    }
+                    self.radio_on = on;
+                    self.wifi = None;
+                    if on {
+                        self.wifi = Some(Wifi::open()?);
+                        self.connection()?.scan()?;
+                    }
+                    self.refresh_wifi()?;
+                }
                 View::Wifi => {
-                    let n = &self.networks[self.selected];
+                    let n = &self.networks[self.selected - 1];
+                    if n.saved.is_some() && self.connected_id == n.saved {
+                        self.action_network = Some(n.clone());
+                        self.selected = 0;
+                        self.view = View::WifiActions;
+                        return Ok(());
+                    }
                     if n.saved.is_some()
                         || matches!(n.security, Security::Open | Security::Unsupported)
                     {
@@ -948,6 +1099,10 @@ impl<R: Readings> Apps<R> {
                     }
                     Row::Passphrase => self.change = Some(Default::default()),
                     Row::Pin => self.editor = Some(desk_lock::Editor::open()?),
+                    Row::Ethernet => {
+                        self.ip_page = Some(crate::ip_settings::Page::open(None)?);
+                        self.view = View::IpSettings;
+                    }
                     Row::Vpn => self.open_vpn(View::Settings),
                     row @ (Row::Bluetooth | Row::Output | Row::Mic) => {
                         use crate::media::Page;

@@ -11,6 +11,7 @@ rust-version = "1.97"
 zbar = ["dep:rustfft"]
 
 [dependencies]
+zerodeck-net = { path = "../zerodeck-net" }
 terminal = { path = "../terminal" }
 ui = { path = "../ui" }
 linux-display = { path = "../linux-display" }
