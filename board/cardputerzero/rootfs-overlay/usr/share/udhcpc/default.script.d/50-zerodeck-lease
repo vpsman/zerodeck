@@ -1,4 +1,7 @@
 #!/bin/sh
+# udhcpc passes interface, ip, mask, router, dns, domain, serverid and lease
+# in the environment.
+# shellcheck disable=SC2154
 # Called after Buildroot's default DHCP script applies an IPv4 lease.
 umask 022
 dir=/run/zerodeck
