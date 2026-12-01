@@ -1,0 +1,12 @@
+#!/bin/sh
+# After disk unlock the desk can draw into a valid framebuffer while the
+# SPI panel stays black. Re-enable the panel before init starts the desk.
+[ "$1" = start ] || exit 0
+
+lcd=$(readlink -f /dev/fb_lcd) || exit 1
+fb=/sys/class/graphics/${lcd##*/}
+[ "$(cat "$fb/name")" = panel-mipi-dbid ] || exit 0
+
+echo 4 > "$fb/blank" || exit 1
+sleep 1
+echo 0 > "$fb/blank"
