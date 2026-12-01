@@ -43,3 +43,8 @@ CONFIG_IR_GPIO_TX=m
 # SR9900A USB Ethernet behind the GL852G hub
 CONFIG_USB_NET_SR9700=m
 CONFIG_USB_NET_SR9800=m
+
+# Bluetooth mice, keyboards and controllers: bluetoothd's HoG plugin feeds
+# LE HID reports through /dev/uhid, which must exist before it starts.
+CONFIG_UHID=y
+CONFIG_BT_HIDP=y
