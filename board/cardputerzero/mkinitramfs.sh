@@ -72,7 +72,7 @@ put_elf "$(lib_path liblzma.so.5)"
 put_elf /usr/bin/zerodeck-unlock
 put "$(readelf -l "${T}/bin/busybox" | sed -n 's/.*interpreter: \(.*\)\]/\1/p')"
 for app in sh mount umount mkdir ln cat ls rm rmdir head cut tr sleep usleep udhcpc udhcpd ip kill killall pidof grep netstat awk dmesg tail sed printf touch \
-	switch_root reboot dd mv; do
+	switch_root reboot dd; do
 	ln -sf busybox "${ROOT}/bin/${app}"
 done
 for app in modprobe insmod depmod; do

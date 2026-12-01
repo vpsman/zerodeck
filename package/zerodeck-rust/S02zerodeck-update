@@ -1,10 +1,24 @@
 #!/bin/sh
 # After a tryboot into a new slot, reboot back to the committed slot unless
 # the new one is committed in time (zerodeck-update commit).
+#
+# Every boot also appends a record to /data/log/boot.log: the slot that
+# booted, the one config.txt selects, the tryboot flag, and the initramfs's
+# own log lines (from the kernel log, since the initramfs no longer writes
+# the boot partition on a normal boot). The guard's messages go there too.
+# It keeps the last 2000 lines.
+
+LOG=/data/log/boot.log
 
 case "$1" in
 start)
-	start-stop-daemon -S -b -x /usr/bin/zerodeck-update -- guard 300
+	{
+		echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) boot $(cat /proc/sys/kernel/random/boot_id)"
+		echo "$(grep -o 'zerodeck.root=[^ ]*' /proc/cmdline) $(zerodeck-update status 2>&1 | tr '\n' ' ')"
+		dmesg | sed -n 's/.*initramfs: /initramfs: /p'
+	} >> "$LOG" 2>&1
+	tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+	/usr/bin/zerodeck-update guard 300 >> "$LOG" 2>&1 < /dev/null &
 	;;
 stop) ;;
 *) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;

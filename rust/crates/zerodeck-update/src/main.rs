@@ -29,6 +29,9 @@ const BOOT: &str = "/boot";
 const CHOSEN: &str = "/proc/device-tree/chosen";
 const RELEASE: &str = "/etc/zerodeck-release";
 const GUARD_SECS: u64 = 300;
+/// Held (flock) by every command for its whole run, so two never change or
+/// unmount the boot partition under each other.
+const LOCK: &str = "/run/zerodeck-update.lock";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -104,16 +107,33 @@ fn release_version() -> String {
 }
 
 fn is_mounted(target: &str) -> bool {
+    mounts().iter().any(|(dev, dir, _)| dev == target || dir == target)
+}
+
+/// (device, mount point, options) for each line of /proc/mounts.
+fn mounts() -> Vec<(String, String, String)> {
     fs::read_to_string("/proc/mounts")
-        .map(|m| {
-            m.lines().any(|l| {
-                let mut f = l.split_whitespace();
-                let dev = f.next().unwrap_or("");
-                let dir = f.next().unwrap_or("");
-                dev == target || dir == target
-            })
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            Some((f.next()?.into(), f.next()?.into(), f.nth(1)?.into()))
         })
-        .unwrap_or(false)
+        .collect()
+}
+
+/// Take the command lock, waiting for whoever holds it.
+fn lock() -> Result<File> {
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(LOCK)
+        .map_err(err(LOCK))?;
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(format!("{LOCK}: {}", io::Error::last_os_error()));
+    }
+    Ok(f)
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
@@ -125,62 +145,94 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
     }
 }
 
-fn sync() {
-    unsafe { libc::sync() };
-}
-
-/// Push the boot partition's writes out of the card's volatile write cache.
-/// umount and sync() write them to the card, but on FAT (which has no
-/// sync_fs) nothing asks the card to commit its cache, so a power cut can
-/// still lose them. fsync on the block device itself issues that flush.
-fn flush_card() -> Result<()> {
-    File::open(BOOT_DEV)
+/// fsync a file or directory on the boot partition. On FAT this writes its
+/// data and directory entry and then flushes the card's write cache, and
+/// unlike sync() or umount it reports a failed write.
+fn fsync_path(path: &Path) -> Result<()> {
+    File::open(path)
         .and_then(|f| f.sync_all())
-        .map_err(err(format!("flushing {BOOT_DEV}")))
+        .map_err(err(format!("syncing {}", path.display())))
 }
 
-/// The boot partition, mounted for the duration of a command. A command
-/// that changed it ends with `finish`, which reports whether the changes
-/// reached the card; dropping it (on an error path) only tries.
+/// The boot partition, mounted for the duration of a command (which holds
+/// the command lock). A command that changed it ends with `finish`, which
+/// reports whether every change reached the card; dropping it (on an error
+/// path) only tries.
 struct BootMount {
+    /// We mounted it, so unmount it.
     ours: bool,
+    /// It was mounted read-only and we made it read-write, so undo that.
     remounted: bool,
-    rw: bool,
+    /// The block device (read-write mounts only), opened before any change so that its fsync sees
+    /// every writeback error since, and flushes the card's write cache.
+    card: Option<File>,
     open: bool,
 }
 
 impl BootMount {
     fn open(rw: bool) -> Result<BootMount> {
-        let opts = if rw { "rw" } else { "ro" };
-        if is_mounted(BOOT) {
-            if rw {
-                run("mount", &["-o", "remount,rw", BOOT])?;
+        let mut at_boot = None;
+        for (dev, dir, opts) in mounts() {
+            if dir == BOOT {
+                if dev != BOOT_DEV {
+                    return Err(format!("{BOOT} is {dev}, not {BOOT_DEV}"));
+                }
+                at_boot = Some(opts.split(',').any(|o| o == "rw"));
+            } else if dev == BOOT_DEV {
+                return Err(format!("{BOOT_DEV} is also mounted at {dir}; unmount it first"));
             }
-            return Ok(BootMount {
-                ours: false,
-                remounted: rw,
-                rw,
-                open: true,
-            });
         }
-        fs::create_dir_all(BOOT).map_err(err(BOOT))?;
-        run("mount", &["-t", "vfat", "-o", opts, BOOT_DEV, BOOT])?;
+        let card = if rw {
+            Some(File::open(BOOT_DEV).map_err(err(BOOT_DEV))?)
+        } else {
+            None
+        };
+        let (ours, remounted) = match at_boot {
+            Some(was_rw) => {
+                if rw && !was_rw {
+                    run("mount", &["-o", "remount,rw", BOOT])?;
+                }
+                (false, rw && !was_rw)
+            }
+            None => {
+                fs::create_dir_all(BOOT).map_err(err(BOOT))?;
+                let opts = if rw { "rw" } else { "ro" };
+                run("mount", &["-t", "vfat", "-o", opts, BOOT_DEV, BOOT])?;
+                (true, false)
+            }
+        };
         Ok(BootMount {
-            ours: true,
-            remounted: false,
-            rw,
+            ours,
+            remounted,
+            card,
             open: true,
         })
     }
 
-    /// Unmount (or return to read-only), which writes everything out and
-    /// marks the FAT clean, then flush the card's cache.
+    /// Make every change so far durable without releasing the mount: write
+    /// out the filesystem, checking for errors, then flush the card.
+    fn persist(&self) -> Result<()> {
+        let Some(card) = &self.card else {
+            return Ok(());
+        };
+        let dir = File::open(BOOT).map_err(err(BOOT))?;
+        if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
+            return Err(format!("syncing {BOOT}: {}", io::Error::last_os_error()));
+        }
+        card.sync_all().map_err(err(format!("flushing {BOOT_DEV}")))
+    }
+
+    /// Persist, then unmount (or return to read-only), then flush the card
+    /// again for what unmounting wrote.
     fn finish(mut self) -> Result<()> {
         self.open = false;
         self.release()
     }
 
     fn release(&self) -> Result<()> {
+        // Keep going after a failure, so the mount is released and what did
+        // reach the card is flushed; report the first failure.
+        let persisted = self.persist();
         let released = if self.ours {
             run("umount", &[BOOT])
         } else if self.remounted {
@@ -188,20 +240,17 @@ impl BootMount {
         } else {
             Ok(())
         };
-        if !self.rw {
-            return released;
-        }
-        // Flush even if unmounting failed: what did reach the card should
-        // stay there. Report the first failure.
-        let flushed = flush_card();
-        released.and(flushed)
+        let flushed = match &self.card {
+            Some(card) => card.sync_all().map_err(err(format!("flushing {BOOT_DEV}"))),
+            None => Ok(()),
+        };
+        persisted.and(released).and(flushed)
     }
 }
 
 impl Drop for BootMount {
     fn drop(&mut self) {
         if self.open {
-            sync();
             let _ = self.release();
         }
     }
@@ -219,11 +268,16 @@ fn prefix_slot(cfg: &str) -> Option<Slot> {
         .and_then(Slot::parse)
 }
 
-/// The slot `/boot/tryboot.txt` (an install awaiting its trial) selects.
-fn pending_slot() -> Option<Slot> {
-    fs::read_to_string(boot_path("tryboot.txt"))
-        .ok()
-        .and_then(|c| prefix_slot(&c))
+/// The slot `/boot/tryboot.txt` (an install awaiting its trial) selects, or
+/// None when there is none. An unreadable one is an error, not "none".
+fn pending_slot() -> Result<Option<Slot>> {
+    match fs::read_to_string(boot_path("tryboot.txt")) {
+        Ok(c) => prefix_slot(&c)
+            .map(Some)
+            .ok_or_else(|| "/boot/tryboot.txt selects no slot".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("/boot/tryboot.txt: {e}")),
+    }
 }
 
 /// The slot `/boot/config.txt` selects.
@@ -241,13 +295,22 @@ fn slot_version(slot: Slot) -> String {
 }
 
 /// Write a file on the FAT via a temporary name and rename it into place.
+/// The rename points the existing directory entry at the new data, which
+/// is already on the card; a power cut leaves the old file or the new one.
+/// The file being replaced stays open until the new entry is on the card,
+/// so its clusters aren't freed (and reusable) before then.
 fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = File::create(&tmp).map_err(err(tmp.display()))?;
     f.write_all(data).map_err(err(tmp.display()))?;
     f.sync_all().map_err(err(tmp.display()))?;
     drop(f);
-    fs::rename(&tmp, path).map_err(err(path.display()))
+    let replaced = File::open(path).ok();
+    fs::rename(&tmp, path).map_err(err(path.display()))?;
+    fsync_path(path)?;
+    fsync_path(path.parent().unwrap_or(Path::new(BOOT)))?;
+    drop(replaced);
+    Ok(())
 }
 
 fn slot_config(slot: Slot) -> Result<String> {
@@ -330,10 +393,21 @@ fn install() -> Result<()> {
         return Err(format!("{} is mounted", target.root_dev()));
     }
 
+    // The target slot stops being bootable (or switchable to) before its
+    // root is overwritten: drop its pending trial and its files, durably.
+    drop_trial()?;
+    let slot_dir = boot_path(target.name());
+    match fs::remove_dir_all(&slot_dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", slot_dir.display()));
+        }
+        _ => {}
+    }
+    boot.persist()?;
+
     let staging = boot_path(&format!(".new-{}", target.name()));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(err(staging.display()))?;
-    drop_trial()?;
 
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -426,9 +500,8 @@ fn install() -> Result<()> {
     )?;
     write_replace(&staging.join("manifest"), text.as_bytes())?;
 
-    let slot_dir = boot_path(target.name());
-    let _ = fs::remove_dir_all(&slot_dir);
     fs::rename(&staging, &slot_dir).map_err(err(slot_dir.display()))?;
+    fsync_path(Path::new(BOOT))?;
     write_replace(&boot_path("tryboot.txt"), slot_config(target)?.as_bytes())?;
     boot.finish()?;
     println!("installed {} into slot {}", m.version, target.name());
@@ -564,7 +637,7 @@ fn commit() -> Result<()> {
     // The trial that got us here is spent. When the running slot was
     // already committed, a tryboot.txt for it is left from an interrupted
     // commit; one for the other slot is a pending install, so keep that.
-    if !already || pending_slot() == Some(running) {
+    if !already || pending_slot()? == Some(running) {
         drop_trial()?;
     }
     // Repeat the flush even when already committed: a commit interrupted
@@ -610,7 +683,7 @@ fn switch() -> Result<()> {
         if version == "-" {
             return Err(format!("slot {} has no installed system", target.name()));
         }
-        if pending_slot() == Some(target) {
+        if pending_slot()? == Some(target) {
             return Err(format!(
                 "slot {} is an uncommitted install; boot it with `try` instead",
                 target.name()
@@ -630,8 +703,9 @@ fn switch() -> Result<()> {
 /// The boot partition must be mounted read-write.
 fn drop_trial() -> Result<()> {
     match fs::remove_file(boot_path("tryboot.txt")) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("/boot/tryboot.txt: {e}")),
-        _ => Ok(()),
+        Ok(()) => fsync_path(Path::new(BOOT)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("/boot/tryboot.txt: {e}")),
     }
 }
 
@@ -640,12 +714,16 @@ fn status() -> Result<()> {
     let _boot = BootMount::open(false)?;
     let committed = committed_slot()?;
     let pending = pending_slot();
+    let pending = match &pending {
+        Ok(p) => p.map_or("-", Slot::name),
+        Err(_) => "?",
+    };
     let text = format!(
         "running={}\ncommitted={}\ntryboot={}\npending={}\nversion={}\nslot_a={}\nslot_b={}\n",
         running.name(),
         committed.name(),
         u8::from(tryboot_flag()),
-        pending.map_or("-", Slot::name),
+        pending,
         release_version(),
         slot_version(Slot::A),
         slot_version(Slot::B),
@@ -657,14 +735,19 @@ fn status() -> Result<()> {
 }
 
 /// After a tryboot, fall back to the committed slot unless someone commits
-/// within `secs`.
+/// within `secs`. Runs without the command lock while it waits, and decides
+/// under it, so a commit lands either before the decision or not at all.
 fn guard(secs: u64) -> Result<()> {
     let running = running_slot()?;
     let committed = || -> Result<Slot> {
         let _boot = BootMount::open(false)?;
         committed_slot()
     };
-    if committed()? == running {
+    if {
+        let _lock = lock()?;
+        committed()?
+    } == running
+    {
         return Ok(());
     }
     eprintln!(
@@ -672,6 +755,7 @@ fn guard(secs: u64) -> Result<()> {
         running.name()
     );
     std::thread::sleep(Duration::from_secs(secs));
+    let _lock = lock()?;
     if committed()? == running {
         return Ok(());
     }
@@ -679,10 +763,13 @@ fn guard(secs: u64) -> Result<()> {
         "zerodeck-update: slot {} was not committed; rebooting",
         running.name()
     );
-    // Reboot whatever happens: staying on an uncommitted slot is worse.
+    // Reboot whatever happens (still holding the lock): staying on an
+    // uncommitted slot is worse.
     if let Ok(boot) = BootMount::open(true) {
-        let _ = drop_trial();
-        let _ = boot.finish();
+        let cleaned = drop_trial().and_then(|()| boot.finish());
+        if let Err(e) = cleaned {
+            eprintln!("zerodeck-update: clearing the trial: {e}");
+        }
     }
     run("reboot", &[])
 }
@@ -700,12 +787,19 @@ const USAGE: &str = "usage: zerodeck-update <command>
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // guard takes the lock itself, only around its decisions.
+    let _lock = match args.first() {
+        Some(&"guard") | None => None,
+        Some(_) => match lock() {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("zerodeck-update: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let result = match args.as_slice() {
         ["status"] => status(),
         ["install"] => install(),
         ["try"] => try_boot(),

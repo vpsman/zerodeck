@@ -20,36 +20,42 @@ log() {
 	echo "$up $*" >> /tmp/initramfs.log
 }
 
-# Test images: copy the boot's diagnostics to the boot partition, which
-# survives a failed or stuck boot. One writer at a time (a lock directory),
-# so the background tasks can call it too. The boot partition also holds
-# config.txt, which picks the slot, so write it only when the diagnostics
-# changed (not every pass while the unlock screen waits), and flush the
-# card's write cache after unmounting: umount alone leaves the writes in
-# it, where a power cut can lose or tear them.
+# Test images: when a boot fails (the unlock screen exits, or a trial
+# isn't unlocked in time), copy its diagnostics to the boot partition just
+# before the reset, since nothing else survives it. Normal boots never
+# write the boot partition: it holds config.txt, which picks the slot, and
+# a power cut during a write can tear the sectors around it. (A normal
+# boot's initramfs lines stay in the kernel log; S02zerodeck-update keeps
+# them, with the slot state, in /data/log/boot.log.) The logs go in logs/,
+# so writing them never touches the root directory that holds config.txt,
+# and the card's write cache is flushed after unmounting (umount alone
+# doesn't). Callers that race (fail and the trial timeout) take turns.
 flush_log() {
 	[ -e /etc/zerodeck-test-image ] || return 0
-	mkdir /tmp/flush.lock 2>/dev/null || return 0
-	{
-		cat /tmp/initramfs.log
-		echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
-		echo "--- addresses"; ip -4 -o addr 2>/dev/null
-		echo "--- listening"; netstat -ltn 2>/dev/null
-		echo "--- kernel"; dmesg | grep -v "Mode Mismatch" | tail -n 60
-	} > /tmp/flush.new 2>&1
-	if { [ -n "${1:-}" ] || [ "$(cat /tmp/flush.new)" != "$(cat /tmp/flush.last 2>/dev/null)" ]; } &&
-		[ -e /dev/mmcblk0p1 ] && mkdir -p /mnt/boot && mount -t vfat /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
-		cat /tmp/flush.new > /mnt/boot/initramfs-last.log
-		[ -n "${1:-}" ] && cat /tmp/initramfs.log >> /mnt/boot/initramfs.log
+	n=0
+	until mkdir /tmp/flush.lock 2>/dev/null; do
+		n=$((n + 1))
+		[ $n -gt 100 ] && return 0
+		usleep 100000
+	done
+	if [ -e /dev/mmcblk0p1 ] && mkdir -p /mnt/boot && mount -t vfat /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
+		mkdir -p /mnt/boot/logs
+		{
+			cat /tmp/initramfs.log
+			echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
+			echo "--- addresses"; ip -4 -o addr 2>/dev/null
+			echo "--- listening"; netstat -ltn 2>/dev/null
+			echo "--- kernel"; dmesg | grep -v -e "Mode Mismatch" -e "FAT-fs (mmcblk0p1)" | tail -n 60
+		} > /mnt/boot/logs/initramfs-last.log 2>&1
+		cat /tmp/initramfs.log >> /mnt/boot/logs/initramfs.log
 		umount /mnt/boot
 		dd if=/dev/null of=/dev/mmcblk0p1 count=0 conv=notrunc,fsync 2>/dev/null
-		mv /tmp/flush.new /tmp/flush.last
 	fi
 	rmdir /tmp/flush.lock
 }
 fail() {
 	log "failed: $*"
-	flush_log final
+	flush_log
 	sleep 5
 	reboot -f
 }
@@ -121,19 +127,6 @@ if [ -e /etc/zerodeck-test-image ]; then
 fi
 
 log "unlocking"
-# While the unlock screen waits, keep the diagnostics on disk current. One
-# worker owns the boot partition mount; it stops on request between
-# flushes, so it is never killed holding the mount.
-if [ -e /etc/zerodeck-test-image ]; then
-	(
-		while [ ! -e /tmp/flush.stop ]; do
-			flush_log
-			i=0
-			while [ ! -e /tmp/flush.stop ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
-		done
-	) &
-	FLUSHER=$!
-fi
 # An update on trial (booted from a slot that isn't the committed one) that
 # nobody unlocks within 5 minutes goes back to the committed slot: a reset
 # boots it, and the trial is one-shot. A normal boot waits for as long as
@@ -146,7 +139,7 @@ if mkdir -p /mnt/cfg && mount -t vfat -o ro /dev/mmcblk0p1 /mnt/cfg 2>/dev/null;
 fi
 if [ -n "$running" ] && [ -n "$committed" ] && [ "$running" != "$committed" ]; then
 	log "trial boot of $running (committed $committed): 5 minutes to unlock"
-	( sleep 300; [ -e /tmp/unlocked ] || { log "trial not unlocked in 5 minutes; back to $committed"; flush_log final; reboot -f; } ) &
+	( sleep 300; [ -e /tmp/unlocked ] || { log "trial not unlocked in 5 minutes; back to $committed"; flush_log; reboot -f; } ) &
 fi
 zerodeck-unlock 2> /tmp/unlock.log || fail "zerodeck-unlock exited $?"
 : > /tmp/unlocked
@@ -159,12 +152,9 @@ stop_worker() {
 	kill "$1" 2>/dev/null
 	wait "$1" 2>/dev/null
 }
-: > /tmp/flush.stop
-[ -n "$FLUSHER" ] && wait "$FLUSHER" 2>/dev/null
 stop_worker "$WIRED"
 killall udhcpc udhcpd 2>/dev/null
 usleep 200000
-flush_log final
 
 # Hand wired links back clean for zerodeck-net.
 for n in /sys/class/net/*; do
