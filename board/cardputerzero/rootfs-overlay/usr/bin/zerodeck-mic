@@ -1,7 +1,7 @@
 #!/bin/sh
 # The microphone as raw PCM on stdout (48 kHz, mono, S16_LE), for hosts that
 # VBAN's UDP can't reach:
-#   ssh deck@zerodeck zerodeck-mic > "$XDG_RUNTIME_DIR/zerodeck-mic"
+#   ssh "$SSH_DESTINATION" zerodeck-mic > "$XDG_RUNTIME_DIR/zerodeck-mic"
 # It records the same input as VBAN send (the Communication role). PipeWire
 # runs as root, so the deck account runs this through sudo, without a
 # password for this command only (/etc/sudoers.d/zerodeck-mic). Arguments

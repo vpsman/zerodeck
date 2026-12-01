@@ -29,6 +29,15 @@ Choose a device in either menu to remember it across reconnects. Choose
 Automatic in that menu to clear the preference. USB cards use the normal
 ALSA hardware mixer when available. Only the ES8389 forces software volume.
 
+During Moonlight streams USB-C audio can glitch on this board. Automatic
+uses the 3.5 mm jack first, then a Bluetooth endpoint in the selected
+headset profile, then USB. The jack switch selects the external mic contact
+on insertion. Headphones without a microphone supply no signal there.
+The built-in speaker stays silent throughout the stream. Each direction
+keeps its explicit device preference, including a pinned USB headset.
+Normal automatic routing resumes on exit. See the
+[USB audio investigation](usb-audio-investigation.md).
+
 Settings → Microphone sends the selected input as 48 kHz mono 16-bit PCM.
 VBAN uses outbound UDP. Allow incoming UDP on the receiver from the
 handheld on the selected port. GameStream carries playback separately.
@@ -81,7 +90,7 @@ PipeWire's PulseAudio server:
 pactl load-module module-pipe-source source_name=zerodeck-mic \
     file="$XDG_RUNTIME_DIR/zerodeck-mic" format=s16le rate=48000 channels=1 \
     source_properties=device.description=zerodeck-microphone
-ssh deck@DECK zerodeck-mic > "$XDG_RUNTIME_DIR/zerodeck-mic"
+ssh "$SSH_DESTINATION" zerodeck-mic > "$XDG_RUNTIME_DIR/zerodeck-mic"
 ```
 
 Select zerodeck-microphone as the input. Stop ssh to stop recording. TCP
