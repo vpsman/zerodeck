@@ -539,6 +539,7 @@ impl Media {
                 active: "A2DP SBC".into(),
             }),
             active: i == 0,
+            pinned_usb: false,
             level: v.trim_end_matches('%').parse().unwrap(),
             volume: v.into(),
         })
