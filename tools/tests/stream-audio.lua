@@ -41,7 +41,8 @@ local stream, jack = "/run/pipewire/stream-audio", "/run/pipewire/stream-jack"
 for _, kind in ipairs({"audio.sink", "audio.source"}) do
   local all = {"usb", "codec", "bt"}
   files[stream], files[jack] = true, true
-  assert(select(kind, all) == "codec")
+  assert(select(kind, all) == (kind == "audio.sink" and "codec" or "bt"))
+  assert(select(kind, all, "codec") == "codec")
   assert(select(kind, all, "usb") == "usb")
   files[jack] = false
   assert(select(kind, all) == "bt")
@@ -58,3 +59,19 @@ files[stream] = false
 timers[1]()
 assert(scans == 4)
 print("stream audio policy passed")
+
+local order = { "internal", "usb", "bluetooth", "jack" }
+Conf = function() return {
+  open = function() end, close = function() end,
+  get_section_as_array = function() return order end,
+} end
+files["/data/zerodeck/stream-routing.conf"] = true
+files[stream], files[jack] = true, false
+local all = {"bt", "codec", "usb"}
+assert(select("audio.source", all) == "codec")
+assert(select("audio.sink", all) == "usb")
+files["/run/pipewire/stream-speaker"] = true
+assert(select("audio.sink", all) == "codec")
+assert(select("audio.sink", all, "bt") == "bt")
+files[jack] = true
+assert(select("audio.sink", all) == "usb")

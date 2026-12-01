@@ -71,6 +71,19 @@ SimpleEventHook {
     }
     local configured = meta and meta:find (0, "default.configured." .. kind)
     local pin = configured and Json.Raw (configured):parse ().name
+    local input = kind == "audio.source"
+    local order = { "jack", "bluetooth", "usb", "internal" }
+    local path = "/data/zerodeck/stream-routing.conf"
+    if GLib.access (path, "f") then
+      local conf = Conf (path)
+      if not conf:open () then
+        local saved = conf:get_section_as_array (input and "microphone" or "playback")
+        if #saved == #order then order = saved end
+        conf:close ()
+      end
+    end
+    local ranks = {}
+    for i, route in ipairs (order) do ranks[route] = #order + 1 - i end
     local winner, best, priority = nil, -1, -1
     local devices = source:call ("get-object-manager", "device")
     for _, node in ipairs (event:get_data ("available-nodes"):parse ()) do
@@ -85,9 +98,12 @@ SimpleEventHook {
         local rank
         if props["device.name"] == "alsa_card.es8389" then
           -- With no external sink the kernel guard keeps the amplifier off.
-          rank = current == "jack" and 3 or 0
-        elseif props["device.api"] == "bluez5" then rank = 2
-        elseif props["device.bus"] == "usb" then rank = 1 end
+          if input then rank = ranks.internal
+          elseif current == "jack" then rank = ranks.jack
+          elseif GLib.access ("/run/pipewire/stream-speaker", "f") then rank = ranks.internal
+          else rank = 0 end
+        elseif props["device.api"] == "bluez5" then rank = ranks.bluetooth
+        elseif props["device.bus"] == "usb" then rank = ranks.usb end
         local session = tonumber (node["priority.session"]) or 0
         if rank and (rank > best or (rank == best and session > priority)) then
           winner, best, priority = name, rank, session

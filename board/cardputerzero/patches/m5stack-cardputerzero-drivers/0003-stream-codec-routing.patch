@@ -1,0 +1,86 @@
+Subject: [PATCH] cardputerzero: control stream microphone and speaker routes
+
+--- a/modules/CardputerZero/cardputerzero-audio.c
++++ b/modules/CardputerZero/cardputerzero-audio.c
+@@ -34,6 +34,7 @@
+ 	struct notifier_block hp_notifier;
+ 	struct mutex speaker_lock;
+ 	bool speaker_inhibited;
++	bool internal_mic;
+ 	bool hp_inserted;
+ 	bool hp_notifier_registered;
+ 	const char **hp_mute_pins;
+@@ -89,6 +90,9 @@
+ /* The stream owns this descriptor until exit, including signal termination.
+  * Gate the amplifier in the same critical section used by the jack notifier.
+  */
++static void cardputerzero_apply_controls(struct cardputerzero_audio *cz,
++					 bool hp_inserted);
++
+ static int cardputerzero_speaker_guard(struct snd_hwdep *hw, bool inhibit)
+ {
+ 	struct cardputerzero_audio *cz = hw->private_data;
+@@ -96,8 +100,11 @@
+ 
+ 	mutex_lock(&cz->speaker_lock);
+ 	ret = cardputerzero_set_hp_mute_pins(cz, !inhibit && !cz->hp_inserted);
+-	if (!ret)
++	if (!ret) {
+ 		cz->speaker_inhibited = inhibit;
++		cz->internal_mic = inhibit;
++		cardputerzero_apply_controls(cz, cz->hp_inserted && !cz->internal_mic);
++	}
+ 	mutex_unlock(&cz->speaker_lock);
+ 	return ret;
+ }
+@@ -105,6 +112,30 @@
+ static int cardputerzero_guard_open(struct snd_hwdep *hw, struct file *file)
+ {
+ 	return cardputerzero_speaker_guard(hw, true);
++}
++
++/* The exclusive owner may permit the amplifier (bit 0) and let the
++ * insertion switch route a pinned codec microphone to the jack (bit 1).
++ */
++static int cardputerzero_guard_ioctl(struct snd_hwdep *hw, struct file *file,
++				     unsigned int cmd, unsigned long flags)
++{
++	struct cardputerzero_audio *cz = hw->private_data;
++	int ret;
++
++	if (cmd != _IO('Z', 1))
++		return -ENOIOCTLCMD;
++	if (flags & ~3UL)
++		return -EINVAL;
++	mutex_lock(&cz->speaker_lock);
++	ret = cardputerzero_set_hp_mute_pins(cz, (flags & 1) && !cz->hp_inserted);
++	if (!ret) {
++		cz->speaker_inhibited = !(flags & 1);
++		cz->internal_mic = !(flags & 2);
++		cardputerzero_apply_controls(cz, cz->hp_inserted && !cz->internal_mic);
++	}
++	mutex_unlock(&cz->speaker_lock);
++	return ret;
+ }
+ 
+ static int cardputerzero_guard_release(struct snd_hwdep *hw, struct file *file)
+@@ -214,9 +245,9 @@
+ 	mutex_lock(&cz->speaker_lock);
+ 	cz->hp_inserted = hp_inserted;
+ 	ret = cardputerzero_set_hp_mute_pins(cz, !hp_inserted && !cz->speaker_inhibited);
++	if (!ret)
++		cardputerzero_apply_controls(cz, hp_inserted && !cz->internal_mic);
+ 	mutex_unlock(&cz->speaker_lock);
+-	if (!ret)
+-		cardputerzero_apply_controls(cz, hp_inserted);
+ 
+ 	return notifier_from_errno(ret);
+ }
+@@ -579,6 +610,7 @@
+ 	strscpy(hw->name, "Stream speaker guard", sizeof(hw->name));
+ 	hw->private_data = cz;
+ 	hw->exclusive = 1;
++	hw->ops.ioctl = cardputerzero_guard_ioctl;
+ 	hw->ops.open = cardputerzero_guard_open;
+ 	hw->ops.release = cardputerzero_guard_release;
+ 	return 0;

@@ -43,19 +43,7 @@ pub struct Node {
     pub volume: String,
     pub level: i32,
 }
-fn configured_node(data: &[Value], input: bool) -> Option<&str> {
-    let key = if input {
-        "default.configured.audio.source"
-    } else {
-        "default.configured.audio.sink"
-    };
-    data.iter()
-        .find(|obj| obj["props"]["metadata.name"] == "default")?["metadata"]
-        .as_array()?
-        .iter()
-        .find(|m| m["subject"] == 0 && m["key"] == key)?["value"]["name"]
-        .as_str()
-}
+use zerodeck_stream::route_settings::configured_node;
 
 #[test]
 fn pins_are_directional() {

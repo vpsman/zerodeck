@@ -14,6 +14,7 @@ pub mod input;
 mod panel;
 #[cfg(target_arch = "aarch64")]
 mod plane;
+pub mod route_settings;
 pub mod settings;
 #[cfg(target_arch = "aarch64")]
 mod stats;

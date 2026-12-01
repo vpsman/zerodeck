@@ -11,6 +11,8 @@ use std::{
 const STREAM: &str = "/run/pipewire/stream-audio";
 const JACK: &str = "/run/pipewire/stream-jack";
 
+const SPEAKER: &str = "/run/pipewire/stream-speaker";
+
 pub struct Guard {
     _speaker: File,
     stop: mpsc::Sender<()>,
@@ -28,7 +30,7 @@ impl Guard {
         let speaker = File::open(format!("/dev/snd/hwC{index}D0"))?;
         let target = format!("/proc/{}/fd/{}", std::process::id(), speaker.as_raw_fd());
         // A killed client leaves dangling links. The exclusive guard serializes cleanup.
-        for marker in [STREAM, JACK] {
+        for marker in [STREAM, JACK, SPEAKER] {
             match fs::remove_file(marker) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 result => result?,
@@ -42,8 +44,27 @@ impl Guard {
                 .and_then(|d| d.get_switch_state().ok())
                 .is_some_and(|s| s.contains(SwitchCode::SW_HEADPHONE_INSERT))
         };
+        let dump = std::process::Command::new("pw-dump").output()?;
+        if !dump.status.success() {
+            return Err(io::Error::other("Cannot read PipeWire device preferences"));
+        }
+        let nodes: Vec<serde_json::Value> = serde_json::from_slice(&dump.stdout)?;
+        use zerodeck_stream::route_settings::{Settings, configured_node};
+        let codec_mic =
+            configured_node(&nodes, true).is_some_and(|s| s.starts_with("alsa_input.es8389."));
+        let codec_speaker = !plugged(&jack)
+            && configured_node(&nodes, false).is_some_and(|s| s.starts_with("alsa_output.es8389."));
+        let flags = u64::from(Settings::load()?.speaker_enabled || codec_speaker)
+            | (u64::from(codec_mic) << 1);
+        // _IO('Z', 1) on the exclusive ES8389 guard. Release restores jack policy.
+        if unsafe { libc::ioctl(speaker.as_raw_fd(), 0x5a01, flags) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
         if plugged(&jack) {
             symlink(&target, JACK)?;
+        }
+        if flags & 1 != 0 {
+            symlink(&target, SPEAKER)?;
         }
         symlink(&target, STREAM)?;
         let (stop, rx) = mpsc::channel();
@@ -74,7 +95,7 @@ impl Drop for Guard {
         if let Some(worker) = self.monitor.take() {
             let _ = worker.join();
         }
-        for marker in [JACK, STREAM] {
+        for marker in [JACK, SPEAKER, STREAM] {
             let _ = fs::remove_file(marker);
         }
     }

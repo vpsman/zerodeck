@@ -1394,6 +1394,8 @@ dependencies = [
  "linux-display",
  "moonlight-sys",
  "openssl",
+ "serde",
+ "serde_json",
  "ui",
 ]
 
