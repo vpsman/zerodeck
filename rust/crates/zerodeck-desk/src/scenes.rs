@@ -180,7 +180,7 @@ pub fn capture(dir: &Path, frame: &mut Frame, palette: ui::Palette) -> io::Resul
             }
             "wifi" => {
                 app.state = "Workshop".into();
-                app.address = "-".into();
+                app.address = "192.0.2.17".into();
                 app.connected_id = Some(0);
                 app.view = View::Wifi;
                 app.networks = [

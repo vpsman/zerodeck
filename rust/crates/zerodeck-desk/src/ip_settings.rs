@@ -123,13 +123,13 @@ impl Page {
         let mut page = Self::new(None, PathBuf::new(), Profile::parse("mode=dhcp"));
         page.status = "Link up".into();
         page.lease = vec![
-            ("Remaining".into(), "3520 s".into()),
-            ("Address".into(), "Assigned".into()),
-            ("Router".into(), "Assigned".into()),
-            ("DNS".into(), "Assigned".into()),
+            ("Remaining".into(), duration(3520)),
+            ("Address".into(), "192.0.2.10/24".into()),
+            ("Router".into(), "192.0.2.1".into()),
+            ("DNS".into(), "192.0.2.1".into()),
             ("Domain".into(), "-".into()),
-            ("DHCP server".into(), "Assigned".into()),
-            ("Lease (seconds)".into(), "3600".into()),
+            ("DHCP server".into(), "192.0.2.1".into()),
+            ("Lease".into(), duration(3600)),
             ("Obtained (UTC)".into(), "2026-12-01 09:00:00".into()),
         ];
         page.lease_page = name == "ethernet-lease";
@@ -170,7 +170,7 @@ impl Page {
             let elapsed = now.saturating_sub(get("uptime").parse().unwrap_or(now));
             self.lease.push((
                 "Remaining".into(),
-                format!("{} s", seconds.saturating_sub(elapsed)),
+                duration(seconds.saturating_sub(elapsed)),
             ));
             for (key, label) in [
                 ("address", "Address"),
@@ -178,7 +178,7 @@ impl Page {
                 ("dns", "DNS"),
                 ("domain", "Domain"),
                 ("server", "DHCP server"),
-                ("seconds", "Lease (seconds)"),
+                ("seconds", "Lease"),
                 ("obtained_utc", "Obtained (UTC)"),
             ] {
                 let value = get(key);
@@ -186,6 +186,8 @@ impl Page {
                     self.lease.push((label.into(), "-".into()));
                 } else if key == "obtained_utc" {
                     self.lease.push((label.into(), value.into()));
+                } else if key == "seconds" {
+                    self.lease.push((label.into(), duration(seconds)));
                 } else {
                     for word in value.split_whitespace() {
                         self.lease.push((label.into(), word.into()));
@@ -347,4 +349,21 @@ fn validate_static_fields() {
     assert_eq!(p.validate().unwrap_err().0, 2);
     p.fields[2] = "::1".into();
     assert!(p.validate().is_ok());
+}
+
+/// A lease time as the largest two units, e.g. "58 min 40 s" or "2 h 5 min".
+fn duration(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (h, m) {
+        (0, 0) => format!("{s} s"),
+        (0, _) => format!("{m} min {s} s"),
+        _ => format!("{h} h {m} min"),
+    }
+}
+
+#[test]
+fn lease_durations() {
+    assert_eq!(duration(40), "40 s");
+    assert_eq!(duration(3520), "58 min 40 s");
+    assert_eq!(duration(86_400 + 300), "24 h 5 min");
 }
