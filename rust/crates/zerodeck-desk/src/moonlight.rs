@@ -58,6 +58,8 @@ enum Page {
     Hosts,
     Settings,
     Address,
+    CheckAddress,
+    KeepAddress,
     Pin,
     Forget,
     Loading,
@@ -75,6 +77,8 @@ pub struct Picker {
     apps: Vec<String>,
     selected: usize,
     address: String,
+    original: Option<String>,
+    check: Option<Receiver<Reply>>,
     pin: String,
     error: String,
     updated: Option<Instant>,
@@ -93,6 +97,8 @@ impl Picker {
     pub fn refresh(&mut self) {
         self.page = Page::Hosts;
         self.lookup = None;
+        self.original = None;
+        self.check = None;
         self.updated = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
         self.list = Some(rx);
@@ -123,6 +129,30 @@ impl Picker {
         }
         self.probes = Some(rx);
     }
+    fn save_address(&mut self) {
+        use zerodeck_stream::hosts::{Store, dir};
+        let Some(old) = &self.original else { return };
+        match Store::new(dir()).change_address(old, &self.address) {
+            Ok(()) => self.refresh(),
+            Err(e) => self.fail(e.to_string()),
+        }
+    }
+
+    fn checked_address(&mut self, result: Reply) {
+        match result {
+            Ok(_) => self.save_address(),
+            Err(e) => {
+                self.error = if e.contains("Certificate changed") {
+                    "Different host certificate"
+                } else {
+                    "Could not reach paired host"
+                }
+                .into();
+                self.page = Page::KeepAddress;
+            }
+        }
+    }
+
     fn choose(&mut self) {
         self.page = Page::Loading;
         let (tx, rx) = mpsc::channel();
@@ -176,6 +206,11 @@ impl Picker {
         }
     }
     pub fn poll(&mut self) -> bool {
+        if let Some(result) = self.check.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.check = None;
+            self.checked_address(result);
+            return true;
+        }
         let mut changed = false;
         if let Some(result) = self.list.as_ref().and_then(|r| r.try_recv().ok()) {
             self.list = None;
@@ -278,6 +313,16 @@ impl Picker {
                     self.address.pop();
                 }
                 Key::Enter if !self.address.is_empty() => {
+                    if let Some(old) = self.original.clone() {
+                        let address = self.address.clone();
+                        let (tx, rx) = mpsc::channel();
+                        self.check = Some(rx);
+                        self.page = Page::CheckAddress;
+                        thread::spawn(move || {
+                            let _ = tx.send(query(&["status", &old, &address]));
+                        });
+                        return false;
+                    }
                     let mut bytes = [0; 4];
                     if let Err(e) = std::fs::File::open("/dev/urandom")
                         .and_then(|mut f| f.read_exact(&mut bytes))
@@ -320,6 +365,13 @@ impl Picker {
                     self.fail(e.to_string());
                 }
             }
+            Key::Text('e' | 'E')
+                if self.page == Page::Hosts && self.selected < self.hosts.len() =>
+            {
+                self.address = self.hosts[self.selected].0.clone();
+                self.original = Some(self.address.clone());
+                self.page = Page::Address;
+            }
             Key::Text('a' | 'A') if self.page == Page::Hosts => {
                 self.address.clear();
                 self.page = Page::Address;
@@ -340,6 +392,7 @@ impl Picker {
                         self.page = Page::Address;
                     }
                 }
+                Page::KeepAddress => self.save_address(),
                 Page::Forget => {
                     self.page = Page::Hosts;
                     self.run("forget", None);
@@ -364,10 +417,18 @@ impl Picker {
         let caption = match self.page {
             Page::Address => {
                 return c.dialog(
-                    "Add Moonlight host",
+                    if self.original.is_some() {
+                        "Edit host address"
+                    } else {
+                        "Add Moonlight host"
+                    },
                     "Hostname or IP address",
                     Some(&self.address),
-                    "Enter  Pair",
+                    if self.original.is_some() {
+                        "Enter  Save"
+                    } else {
+                        "Enter  Pair"
+                    },
                 );
             }
             Page::Forget => return c.dialog("Forget host?", &self.address, None, "Enter  Forget"),
@@ -385,7 +446,10 @@ impl Picker {
                 c.text(15, 91, "Or hold Esc for 1 second", c.1.muted, false);
                 return;
             }
-            Page::Loading => {
+            Page::KeepAddress => {
+                return c.dialog(&self.error, "Esc reverts the address", None, "Enter  Keep");
+            }
+            Page::CheckAddress | Page::Loading => {
                 c.context("Contacting host");
                 c.text(15, 60, &fit(&self.address, 290, true), c.1.ink, true);
                 c.text(12, 146, "Esc  Back", c.1.muted, false);
@@ -448,7 +512,7 @@ impl Picker {
             12,
             146,
             if self.page == Page::Hosts {
-                "A Add   Del Forget   S Settings"
+                "A Add  E Edit  Del Forget  S Settings"
             } else if self.page == Page::Settings {
                 "Left / Right  Change    Esc  Back"
             } else {
@@ -478,6 +542,11 @@ impl Picker {
                 self.selected = KEYS.len();
                 Page::Settings
             }
+            "edit" => {
+                self.address = "192.0.2.10".into();
+                self.original = Some(self.address.clone());
+                Page::Address
+            }
             "add" => Page::Address,
             "pin" => Page::Pin,
             "forget" => Page::Forget,
@@ -494,6 +563,38 @@ impl Drop for Picker {
         if let Some((mut child, _)) = self.job.take() {
             let _ = child.kill();
             thread::spawn(move || child.wait());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_prefills_and_failed_checks_can_revert() {
+        for (error, expected) in [
+            ("Host unreachable", "Could not reach paired host"),
+            (
+                "Certificate changed. Pair it again.",
+                "Different host certificate",
+            ),
+        ] {
+            let mut picker = Picker::default();
+            picker
+                .hosts
+                .push(("192.0.2.1".into(), "Desktop".into(), "Online".into()));
+            picker.key(Key::Text('e'));
+            assert!(picker.page == Page::Address);
+            assert_eq!(picker.address, "192.0.2.1");
+            picker.key(Key::Text('0'));
+            picker.checked_address(Err(error.into()));
+            assert!(picker.page == Page::KeepAddress);
+            assert_eq!(picker.error, expected);
+            picker.key(Key::Escape);
+            assert!(picker.page == Page::Hosts);
+            assert!(picker.original.is_none());
+            assert_eq!(picker.hosts[0].0, "192.0.2.1");
         }
     }
 }

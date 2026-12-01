@@ -7,6 +7,7 @@ const USAGE: &str = "usage: zerodeck-stream COMMAND
   pair ADDRESS        pair with a host (shows a PIN to type there)
   hosts               list paired hosts
   forget ADDRESS      drop a paired host
+  status ADDRESS [NEW]  check the saved pairing at this address or NEW
   apps ADDRESS        list a host's apps
   info ADDRESS        a host's server info
   quit ADDRESS        quit the app running on a host
@@ -43,11 +44,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let store = Store::new(hosts::dir());
     let s = |e: std::io::Error| e.to_string();
     let find = |address: &str| -> Result<hosts::Host, String> {
-        store
-            .load()
-            .map_err(s)?
-            .into_iter()
-            .find(|h| h.address == address || h.name == address)
+        let hosts = store.load().map_err(s)?;
+        hosts
+            .iter()
+            .find(|h| h.address == address)
+            .or_else(|| hosts.iter().find(|h| h.name == address))
+            .cloned()
             .ok_or_else(|| format!("{address} is not paired; run `zerodeck-stream pair {address}`"))
     };
     match args
@@ -83,8 +85,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
-        ["status", address] => {
-            let host = find(address)?;
+        ["status", address] | ["status", address, _] => {
+            let mut host = find(address)?;
+            if let Some(candidate) = args.get(2) {
+                host.address.clone_from(candidate);
+            }
             let id = Identity::for_host(&store, &host).map_err(s)?;
             println!(
                 "{}",
