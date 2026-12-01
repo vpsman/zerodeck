@@ -129,10 +129,24 @@ fn sync() {
     unsafe { libc::sync() };
 }
 
-/// The boot partition, mounted for the duration of a command.
+/// Push the boot partition's writes out of the card's volatile write cache.
+/// umount and sync() write them to the card, but on FAT (which has no
+/// sync_fs) nothing asks the card to commit its cache, so a power cut can
+/// still lose them. fsync on the block device itself issues that flush.
+fn flush_card() -> Result<()> {
+    File::open(BOOT_DEV)
+        .and_then(|f| f.sync_all())
+        .map_err(err(format!("flushing {BOOT_DEV}")))
+}
+
+/// The boot partition, mounted for the duration of a command. A command
+/// that changed it ends with `finish`, which reports whether the changes
+/// reached the card; dropping it (on an error path) only tries.
 struct BootMount {
     ours: bool,
     remounted: bool,
+    rw: bool,
+    open: bool,
 }
 
 impl BootMount {
@@ -145,6 +159,8 @@ impl BootMount {
             return Ok(BootMount {
                 ours: false,
                 remounted: rw,
+                rw,
+                open: true,
             });
         }
         fs::create_dir_all(BOOT).map_err(err(BOOT))?;
@@ -152,17 +168,41 @@ impl BootMount {
         Ok(BootMount {
             ours: true,
             remounted: false,
+            rw,
+            open: true,
         })
+    }
+
+    /// Unmount (or return to read-only), which writes everything out and
+    /// marks the FAT clean, then flush the card's cache.
+    fn finish(mut self) -> Result<()> {
+        self.open = false;
+        self.release()
+    }
+
+    fn release(&self) -> Result<()> {
+        let released = if self.ours {
+            run("umount", &[BOOT])
+        } else if self.remounted {
+            run("mount", &["-o", "remount,ro", BOOT])
+        } else {
+            Ok(())
+        };
+        if !self.rw {
+            return released;
+        }
+        // Flush even if unmounting failed: what did reach the card should
+        // stay there. Report the first failure.
+        let flushed = flush_card();
+        released.and(flushed)
     }
 }
 
 impl Drop for BootMount {
     fn drop(&mut self) {
-        sync();
-        if self.ours {
-            let _ = run("umount", &[BOOT]);
-        } else if self.remounted {
-            let _ = run("mount", &["-o", "remount,ro", BOOT]);
+        if self.open {
+            sync();
+            let _ = self.release();
         }
     }
 }
@@ -177,6 +217,13 @@ fn prefix_slot(cfg: &str) -> Option<Slot> {
         .filter_map(|l| l.trim().strip_prefix("os_prefix="))
         .next_back()
         .and_then(Slot::parse)
+}
+
+/// The slot `/boot/tryboot.txt` (an install awaiting its trial) selects.
+fn pending_slot() -> Option<Slot> {
+    fs::read_to_string(boot_path("tryboot.txt"))
+        .ok()
+        .and_then(|c| prefix_slot(&c))
 }
 
 /// The slot `/boot/config.txt` selects.
@@ -270,7 +317,7 @@ fn hash_device(dev: &str, size: u64) -> Result<String> {
 fn install() -> Result<()> {
     let running = running_slot()?;
     let target = running.other();
-    let _boot = BootMount::open(true)?;
+    let boot = BootMount::open(true)?;
     let committed = committed_slot()?;
     if committed != running {
         return Err(format!(
@@ -286,7 +333,7 @@ fn install() -> Result<()> {
     let staging = boot_path(&format!(".new-{}", target.name()));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(err(staging.display()))?;
-    let _ = fs::remove_file(boot_path("tryboot.txt"));
+    drop_trial()?;
 
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -383,7 +430,7 @@ fn install() -> Result<()> {
     let _ = fs::remove_dir_all(&slot_dir);
     fs::rename(&staging, &slot_dir).map_err(err(slot_dir.display()))?;
     write_replace(&boot_path("tryboot.txt"), slot_config(target)?.as_bytes())?;
-    sync();
+    boot.finish()?;
     println!("installed {} into slot {}", m.version, target.name());
     Ok(())
 }
@@ -509,22 +556,32 @@ fn try_boot() -> Result<()> {
 
 fn commit() -> Result<()> {
     let running = running_slot()?;
-    let _boot = BootMount::open(true)?;
-    if committed_slot()? == running {
-        println!("slot {} is already committed", running.name());
-        return Ok(());
+    let boot = BootMount::open(true)?;
+    let already = committed_slot()? == running;
+    if !already {
+        write_replace(&boot_path("config.txt"), slot_config(running)?.as_bytes())?;
     }
-    write_replace(&boot_path("config.txt"), slot_config(running)?.as_bytes())?;
-    let _ = fs::remove_file(boot_path("tryboot.txt"));
-    sync();
-    println!("committed slot {} ({})", running.name(), release_version());
+    // The trial that got us here is spent. When the running slot was
+    // already committed, a tryboot.txt for it is left from an interrupted
+    // commit; one for the other slot is a pending install, so keep that.
+    if !already || pending_slot() == Some(running) {
+        drop_trial()?;
+    }
+    // Repeat the flush even when already committed: a commit interrupted
+    // after its rename may not have reached the card.
+    boot.finish()?;
+    if already {
+        println!("slot {} is already committed", running.name());
+    } else {
+        println!("committed slot {} ({})", running.name(), release_version());
+    }
     Ok(())
 }
 
 fn rollback() -> Result<()> {
     let running = running_slot()?;
     let committed = {
-        let _boot = BootMount::open(true)?;
+        let boot = BootMount::open(true)?;
         let committed = committed_slot()?;
         if committed == running {
             return Err(format!(
@@ -532,7 +589,8 @@ fn rollback() -> Result<()> {
                 running.name()
             ));
         }
-        drop_trial();
+        drop_trial()?;
+        boot.finish()?;
         committed
     };
     println!("rebooting into committed slot {}", committed.name());
@@ -547,15 +605,12 @@ fn rollback() -> Result<()> {
 fn switch() -> Result<()> {
     let target = running_slot()?.other();
     {
-        let _boot = BootMount::open(true)?;
+        let boot = BootMount::open(true)?;
         let version = slot_version(target);
         if version == "-" {
             return Err(format!("slot {} has no installed system", target.name()));
         }
-        let pending = fs::read_to_string(boot_path("tryboot.txt"))
-            .ok()
-            .and_then(|c| prefix_slot(&c));
-        if pending == Some(target) {
+        if pending_slot() == Some(target) {
             return Err(format!(
                 "slot {} is an uncommitted install; boot it with `try` instead",
                 target.name()
@@ -564,8 +619,8 @@ fn switch() -> Result<()> {
         if committed_slot()? != target {
             write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
         }
-        drop_trial();
-        sync();
+        drop_trial()?;
+        boot.finish()?;
         println!("rebooting into slot {} ({version})", target.name());
     }
     run("reboot", &[])
@@ -573,17 +628,18 @@ fn switch() -> Result<()> {
 
 /// A failed trial: remove tryboot.txt so a later `try` cannot boot it again.
 /// The boot partition must be mounted read-write.
-fn drop_trial() {
-    let _ = fs::remove_file(boot_path("tryboot.txt"));
+fn drop_trial() -> Result<()> {
+    match fs::remove_file(boot_path("tryboot.txt")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("/boot/tryboot.txt: {e}")),
+        _ => Ok(()),
+    }
 }
 
 fn status() -> Result<()> {
     let running = running_slot()?;
     let _boot = BootMount::open(false)?;
     let committed = committed_slot()?;
-    let pending = fs::read_to_string(boot_path("tryboot.txt"))
-        .ok()
-        .and_then(|c| prefix_slot(&c));
+    let pending = pending_slot();
     let text = format!(
         "running={}\ncommitted={}\ntryboot={}\npending={}\nversion={}\nslot_a={}\nslot_b={}\n",
         running.name(),
@@ -623,8 +679,10 @@ fn guard(secs: u64) -> Result<()> {
         "zerodeck-update: slot {} was not committed; rebooting",
         running.name()
     );
-    if let Ok(_boot) = BootMount::open(true) {
-        drop_trial();
+    // Reboot whatever happens: staying on an uncommitted slot is worse.
+    if let Ok(boot) = BootMount::open(true) {
+        let _ = drop_trial();
+        let _ = boot.finish();
     }
     run("reboot", &[])
 }

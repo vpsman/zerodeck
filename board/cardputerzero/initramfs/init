@@ -22,20 +22,28 @@ log() {
 
 # Test images: copy the boot's diagnostics to the boot partition, which
 # survives a failed or stuck boot. One writer at a time (a lock directory),
-# so the background tasks can call it too.
+# so the background tasks can call it too. The boot partition also holds
+# config.txt, which picks the slot, so write it only when the diagnostics
+# changed (not every pass while the unlock screen waits), and flush the
+# card's write cache after unmounting: umount alone leaves the writes in
+# it, where a power cut can lose or tear them.
 flush_log() {
 	[ -e /etc/zerodeck-test-image ] || return 0
 	mkdir /tmp/flush.lock 2>/dev/null || return 0
-	if [ -e /dev/mmcblk0p1 ] && mkdir -p /mnt/boot && mount -t vfat /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
-		{
-			cat /tmp/initramfs.log
-			echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
-			echo "--- addresses"; ip -4 -o addr 2>/dev/null
-			echo "--- listening"; netstat -ltn 2>/dev/null
-			echo "--- kernel"; dmesg | grep -v "Mode Mismatch" | tail -n 60
-		} > /mnt/boot/initramfs-last.log 2>&1
+	{
+		cat /tmp/initramfs.log
+		echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
+		echo "--- addresses"; ip -4 -o addr 2>/dev/null
+		echo "--- listening"; netstat -ltn 2>/dev/null
+		echo "--- kernel"; dmesg | grep -v "Mode Mismatch" | tail -n 60
+	} > /tmp/flush.new 2>&1
+	if { [ -n "${1:-}" ] || [ "$(cat /tmp/flush.new)" != "$(cat /tmp/flush.last 2>/dev/null)" ]; } &&
+		[ -e /dev/mmcblk0p1 ] && mkdir -p /mnt/boot && mount -t vfat /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
+		cat /tmp/flush.new > /mnt/boot/initramfs-last.log
 		[ -n "${1:-}" ] && cat /tmp/initramfs.log >> /mnt/boot/initramfs.log
 		umount /mnt/boot
+		dd if=/dev/null of=/dev/mmcblk0p1 count=0 conv=notrunc,fsync 2>/dev/null
+		mv /tmp/flush.new /tmp/flush.last
 	fi
 	rmdir /tmp/flush.lock
 }
