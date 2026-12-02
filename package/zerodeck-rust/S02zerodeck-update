@@ -7,28 +7,29 @@
 # own log lines (from the kernel log, since the initramfs no longer writes
 # the boot partition on a normal boot). The guard and every slot-changing
 # zerodeck-update command add their own lines (opening the log by name each
-# time). It keeps the last 2000 lines.
+# time). Past 256 KiB it is renamed to boot.log.1 (the previous one is
+# dropped): a rename, not a copy, so a line another writer is appending at
+# that moment lands in boot.log.1 instead of being lost.
 
 LOG=/data/log/boot.log
 
 case "$1" in
 start)
 	# The guard first, always and at once: a trial boot must never lose its
-	# fallback to anything here, such as a stalled /data. It writes to the
-	# log by name (never holding it open), so the rotation below can't lose
-	# its decision; only its first line can race the rotation.
+	# fallback to anything here. It writes its lines by name from detached
+	# threads, so neither the record below nor a stalled /data holds it up.
 	/usr/bin/zerodeck-update guard 300 > /dev/null 2>&1 < /dev/null &
 	# Then the record, in the background and in a subshell (a failed
 	# redirection may end the shell it runs in); skipped if /data can't be
 	# written.
 	(
 		: >> "$LOG" || exit 0
+		[ "$(wc -c < "$LOG")" -gt 262144 ] && mv "$LOG" "$LOG.1"
 		{
 			echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) boot $(cat /proc/sys/kernel/random/boot_id)"
 			echo "$(grep -o 'zerodeck.root=[^ ]*' /proc/cmdline) $(timeout 10 /usr/bin/zerodeck-update status 2>&1 | tr '\n' ' ')"
 			dmesg | sed -n 's/.*initramfs: /initramfs: /p'
 		} >> "$LOG"
-		tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG" || rm -f "$LOG.tmp"
 	) > /dev/null 2>&1 < /dev/null &
 	;;
 stop) ;;

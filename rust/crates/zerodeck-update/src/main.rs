@@ -175,13 +175,24 @@ fn reboot(ack: Option<&str>) -> Result<()> {
     failed
 }
 
+/// Ask BusyBox init (PID 1) to reboot: SIGTERM is its reboot request.
+/// Signalled directly rather than through busybox `reboot`, which runs a
+/// global sync() first: a stalled sync would hold the request back (with
+/// try's tryboot flag already set). Init syncs during its own shutdown.
+fn ask_init_to_reboot() -> Result<()> {
+    if unsafe { libc::kill(1, libc::SIGTERM) } != 0 {
+        return Err(format!("asking init to reboot: {}", io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 /// `reboot` for a caller that already holds off SIGTERM: on success it lets
 /// SIGTERM through once the acknowledgement is out and never returns; on
 /// failure it returns with SIGTERM still held, so the caller can clean up.
 fn reboot_sigterm_held(ack: Option<&str>) -> Result<()> {
     // Best effort: a full /run must never stop a reboot.
     let marked = File::create(REBOOTING).is_ok();
-    if let Err(e) = run("reboot", &[]) {
+    if let Err(e) = ask_init_to_reboot() {
         if marked {
             let _ = fs::remove_file(REBOOTING);
         }
@@ -1103,7 +1114,17 @@ fn status() -> Result<()> {
 /// through `note`, which never fails, so a full or read-only /data can't
 /// stop it.
 fn guard(secs: u64) -> Result<()> {
-    let say = |msg: &str| note(&format!("guard: {msg}"));
+    // The guard's own lines never hold it up: each is written from a
+    // detached thread, so a stalled /data can't delay its timer or its
+    // reboot. Tagged with this boot's id, since one can land above the
+    // boot's header in the record.
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|b| b.trim().chars().take(8).collect::<String>())
+        .unwrap_or_default();
+    let say = |msg: &str| {
+        let line = format!("guard {boot}: {msg}");
+        std::thread::spawn(move || note(&line))
+    };
     let running = running_slot()?;
     let committed = || -> Result<Slot> {
         let _boot = BootMount::open(false)?;
@@ -1134,16 +1155,19 @@ fn guard(secs: u64) -> Result<()> {
     if held.is_err() && Path::new(REBOOTING).exists() {
         // Another command has already asked for a reboot.
         say("a reboot is already in progress");
-        return run("reboot", &[]);
+        return ask_init_to_reboot();
     }
     if held.is_ok() {
         match committed() {
             Ok(c) if c == running => {
-                say(&format!("slot {} was committed", running.name()));
+                // Not rebooting, so wait for the line before exiting.
+                let _ = say(&format!("slot {} was committed", running.name())).join();
                 return Ok(());
             }
             Ok(_) => {}
-            Err(e) => say(&e),
+            Err(e) => {
+                say(&e);
+            }
         }
     }
     // Nothing is written to the boot partition: the reset alone boots
@@ -1151,7 +1175,7 @@ fn guard(secs: u64) -> Result<()> {
     say(&format!("slot {} was not committed; rebooting", running.name()));
     match held {
         Ok(_lock) => reboot(None),
-        Err(_) => run("reboot", &[]),
+        Err(_) => ask_init_to_reboot(),
     }
 }
 
