@@ -215,18 +215,23 @@ fn park_until_reset() -> ! {
     while std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_secs(1));
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    let tx2 = tx.clone();
-    let _ = std::thread::Builder::new().spawn(move || {
-        note("init did not act on the reboot request in 120 s; rebooting directly");
-        let _ = tx2.send(());
-    });
-    let _ = rx.recv_timeout(Duration::from_secs(2));
-    let _ = std::thread::Builder::new().spawn(move || {
-        unsafe { libc::sync() };
-        let _ = tx.send(());
-    });
-    let _ = rx.recv_timeout(Duration::from_secs(10));
+    // Each step on its own channel, waited for only if its thread started,
+    // and each bounded: a slow log write can't cut the sync short.
+    let bounded = |secs: u64, work: Box<dyn FnOnce() + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().spawn(move || {
+            work();
+            let _ = tx.send(());
+        });
+        if started.is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(secs));
+        }
+    };
+    bounded(
+        2,
+        Box::new(|| note("init did not act on the reboot request in 120 s; rebooting directly")),
+    );
+    bounded(10, Box::new(|| unsafe { libc::sync() }));
     unsafe { libc::reboot(libc::RB_AUTOBOOT) };
     loop {
         std::thread::sleep(Duration::from_secs(3600));
@@ -264,6 +269,12 @@ fn note(msg: &str) {
         t.tm_min,
         t.tm_sec
     );
+    // The guard can run before S01data has made /data/log (a fresh card);
+    // "already exists" is the usual, ignored, outcome.
+    if let Some(dir) = Path::new(BOOT_LOG).parent() {
+        let _ = std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o750)
+            .create(dir);
+    }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(BOOT_LOG) {
         // Synced, so a power cut right after a slot change still leaves the
         // line that explains the next boot.
@@ -1224,8 +1235,9 @@ fn guard(secs: u64) -> Result<()> {
     landed(say(&format!("slot {} was not committed{why}; rebooting", running.name())));
     match held {
         Ok(_lock) => {
-            let e = reboot(None).unwrap_err();
-            request(&e)
+            // reboot() returns only when init couldn't be asked; park anyway.
+            landed(say(&reboot(None).unwrap_err()));
+            park_until_reset()
         }
         Err(_) => request("rebooting"),
     }
