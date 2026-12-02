@@ -165,9 +165,12 @@ fn lock(wait: Option<Duration>) -> Result<File> {
 /// `reboot` returns at once and shutdown takes a while, and no other
 /// command may change the slots in between.
 fn reboot() -> Result<()> {
-    File::create(REBOOTING).map_err(err(REBOOTING))?;
+    // Best effort: a full /run must never stop a reboot.
+    let marked = File::create(REBOOTING).is_ok();
     if let Err(e) = run("reboot", &[]) {
-        let _ = fs::remove_file(REBOOTING);
+        if marked {
+            let _ = fs::remove_file(REBOOTING);
+        }
         return Err(e);
     }
     loop {
@@ -491,12 +494,7 @@ fn install() -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", good_path(target).display())),
     }
-    match fs::remove_dir_all(&slot_dir) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(format!("{}: {e}", slot_dir.display()));
-        }
-        _ => {}
-    }
+    remove_tree(&slot_dir)?;
     fs::create_dir_all(boot_path("logs")).map_err(err("/boot/logs"))?;
     boot.persist()?;
     // Fill the slot's directory in place. Until tryboot.txt names it (last)
@@ -705,7 +703,7 @@ fn set_tryboot_flag() -> Result<()> {
 
 fn try_boot() -> Result<()> {
     let running = running_slot()?;
-    let slot = {
+    let (slot, version) = {
         let _boot = BootMount::open(false)?;
         let slot = pending_slot()?
             .ok_or("nothing to try: no /boot/tryboot.txt (run install first)")?;
@@ -715,15 +713,11 @@ fn try_boot() -> Result<()> {
                 slot.name()
             ));
         }
-        println!(
-            "rebooting into slot {} ({}) once",
-            slot.name(),
-            slot_version(slot)
-        );
-        slot
+        (slot, slot_version(slot))
     };
     set_tryboot_flag()?;
-    note(&format!("try: rebooting into slot {} ({}) once", slot.name(), slot_version(slot)));
+    println!("rebooting into slot {} ({version}) once", slot.name());
+    note(&format!("try: rebooting into slot {} ({version}) once", slot.name()));
     reboot()
 }
 
@@ -732,12 +726,14 @@ fn commit() -> Result<()> {
     let boot = BootMount::open(true)?;
     let previous = committed_slot()?;
     let already = previous == running;
-    // The slot committed until now has come up healthy; mark it before
-    // config.txt stops naming it (this also covers slots committed before
-    // marks existed), then the running slot.
+    // Committing declares the running slot healthy, and the slot committed
+    // until now was too (it was running when this one was installed; this
+    // also covers slots committed before marks existed). Mark both before
+    // config.txt changes, so a cut can't leave either unmarked.
     if !already && slot_version(previous) != "-" {
         mark_good(previous)?;
     }
+    mark_good(running)?;
     if !already {
         write_replace(&boot_path("config.txt"), slot_config(running)?.as_bytes())?;
     }
@@ -747,7 +743,6 @@ fn commit() -> Result<()> {
     if !already || pending_slot()? == Some(running) {
         drop_trial()?;
     }
-    mark_good(running)?;
     // Repeat the flush even when already committed: a commit interrupted
     // after its rename may not have reached the card.
     boot.finish()?;
@@ -809,6 +804,9 @@ fn switch() -> Result<()> {
             ));
         }
         if committed != target {
+            if slot_version(committed) != "-" {
+                mark_good(committed)?;
+            }
             write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
         }
         drop_trial()?;
@@ -817,6 +815,36 @@ fn switch() -> Result<()> {
         note(&format!("switch: slot {} ({version}) is now the default; rebooting", target.name()));
     }
     reboot()
+}
+
+/// Remove a directory tree on the FAT, keeping each directory's files open
+/// until their removal is on the card: FAT frees a file's clusters when its
+/// last reference goes, and that must not reach the card before the
+/// directory entry's removal does. Missing is fine.
+fn remove_tree(dir: &Path) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut pinned = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(err(dir.display()))?.path();
+        let meta = fs::symlink_metadata(&path).map_err(err(path.display()))?;
+        if meta.is_dir() {
+            remove_tree(&path)?;
+        } else {
+            pinned.push(File::open(&path).map_err(err(path.display()))?);
+            fs::remove_file(&path).map_err(err(path.display()))?;
+        }
+    }
+    fsync_path(dir)?;
+    drop(pinned);
+    let pinned = File::open(dir).map_err(err(dir.display()))?;
+    fs::remove_dir(dir).map_err(err(dir.display()))?;
+    fsync_path(dir.parent().unwrap_or(Path::new(BOOT)))?;
+    drop(pinned);
+    Ok(())
 }
 
 fn good_path(slot: Slot) -> PathBuf {
@@ -921,6 +949,11 @@ fn guard(secs: u64) -> Result<()> {
     ));
     std::thread::sleep(Duration::from_secs(secs));
     let held = lock(None);
+    if held.is_err() && Path::new(REBOOTING).exists() {
+        // Another command has already asked for a reboot.
+        say("a reboot is already in progress");
+        return run("reboot", &[]);
+    }
     if held.is_ok() {
         match committed() {
             Ok(c) if c == running => {
@@ -965,15 +998,16 @@ const USAGE: &str = "usage: zerodeck-update <command>
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // guard takes the lock itself, only around its decisions. install and
-    // reflash wait for it; the short commands (run by the desk under a kill
-    // timeout) give up quickly instead.
+    // install waits for the lock; the short commands give up quickly
+    // instead, so a caller's timeout never kills one mid-change.
     let wait = match args.first() {
-        Some(&("install" | "reflash")) => None,
+        Some(&"install") => None,
         _ => Some(Duration::from_secs(3)),
     };
+    // guard and reflash take the lock themselves (reflash once the image is
+    // in RAM, so a stalled upload never holds it).
     let _lock = match args.first() {
-        Some(&"guard") | None => None,
+        Some(&("guard" | "reflash")) | None => None,
         Some(_) => match lock(wait) {
             Ok(l) => Some(l),
             Err(e) => {

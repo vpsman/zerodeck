@@ -320,6 +320,17 @@ pub fn reflash() -> Result<()> {
     };
     // The file stays open; unlinking it keeps tmpfs from showing it.
     let _ = fs::remove_file(STAGING);
+    // Only now, with the image in RAM, take the update lock (and keep it:
+    // takeover never returns), so no other zerodeck-update changes the boot
+    // partition while the card is rewritten.
+    let _lock = match crate::lock(None) {
+        Ok(l) => l,
+        Err(e) => {
+            drop(staging);
+            return Err(e);
+        }
+    };
+    let _ = File::create(crate::REBOOTING);
     println!("verified; writing the card and rebooting (the connection will drop)");
     let _ = io::stdout().flush();
     takeover(staging, &ranges)
