@@ -167,16 +167,24 @@ fn lock(wait: Option<Duration>) -> Result<File> {
 /// `ack` is printed once init has accepted the reboot (the desk waits for
 /// it); a caller that has gone away can't stop the reboot.
 fn reboot(ack: Option<&str>) -> Result<()> {
-    // Best effort: a full /run must never stop a reboot.
-    let marked = File::create(REBOOTING).is_ok();
     // Shutdown's SIGTERM waits until the acknowledgement is out, so a caller
     // always hears that the reboot was accepted.
     sigterm(libc::SIG_BLOCK);
+    let failed = reboot_sigterm_held(ack);
+    sigterm(libc::SIG_UNBLOCK);
+    failed
+}
+
+/// `reboot` for a caller that already holds off SIGTERM: on success it lets
+/// SIGTERM through once the acknowledgement is out and never returns; on
+/// failure it returns with SIGTERM still held, so the caller can clean up.
+fn reboot_sigterm_held(ack: Option<&str>) -> Result<()> {
+    // Best effort: a full /run must never stop a reboot.
+    let marked = File::create(REBOOTING).is_ok();
     if let Err(e) = run("reboot", &[]) {
         if marked {
             let _ = fs::remove_file(REBOOTING);
         }
-        sigterm(libc::SIG_UNBLOCK);
         return Err(e);
     }
     if let Some(ack) = ack {
@@ -367,7 +375,8 @@ fn prefix_slot(cfg: &str) -> Option<Slot> {
         .and_then(Slot::parse)
 }
 
-/// The slot `/boot/tryboot.txt` (an install awaiting its trial) selects, or
+/// The slot `/boot/tryboot.txt` (an install awaiting its trial, or a spent
+/// one that failed, which `try` would rerun) selects, or
 /// None when there is none. An unreadable one is an error, not "none".
 fn pending_slot() -> Result<Option<Slot>> {
     match fs::read_to_string(boot_path("tryboot.txt")) {
@@ -430,7 +439,6 @@ fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Write a file that must not exist yet (never truncates one).
 /// A bundle file's path inside its slot: plain names only (no ".", "..",
 /// empty parts, or the trailing dots and spaces FAT silently drops), and
 /// never one of the updater's own files at the slot's top level, in any
@@ -473,6 +481,7 @@ fn bundle_paths_cannot_reach_the_updaters_files() {
     }
 }
 
+/// Write a file that must not exist yet (never truncates one).
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
@@ -651,9 +660,6 @@ fn install() -> Result<()> {
             cmdline = Some(text);
             got
         } else if let Some(rel) = name.strip_prefix("boot/") {
-            if rel.contains("..") || rel.starts_with('/') {
-                return Err(format!("unsafe path {name}"));
-            }
             check_bundle_path(rel).map_err(|e| format!("{name}: {e}"))?;
             let path = slot_dir.join(rel);
             if let Some(dir) = path.parent() {
@@ -847,13 +853,17 @@ fn try_boot() -> Result<()> {
     };
     note(&format!("try: slot {} ({version}): setting the tryboot flag and rebooting", slot.name()));
     // Any failure from here on (arming, its read-back, or the reboot
-    // request) leaves the flag possibly set: clear it again.
+    // request) leaves the flag possibly set: clear it again. SIGTERM is held
+    // off from before arming until the reboot is accepted or the flag is
+    // cleared, so it can't end us with the flag set and no reboot coming.
+    sigterm(libc::SIG_BLOCK);
     let result = set_tryboot_flag(true).and_then(|()| {
-        reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())))
+        reboot_sigterm_held(Some(&format!("rebooting into slot {} ({version}) once", slot.name())))
     });
     let Err(e) = result else { return result };
     let disarmed = disarm_tryboot();
     note(&format!("try: {e}; {disarmed}"));
+    sigterm(libc::SIG_UNBLOCK);
     Err(format!("{e}; {disarmed}"))
 }
 
@@ -881,7 +891,8 @@ fn commit() -> Result<()> {
     }
     // The trial that got us here is spent. When the running slot was
     // already committed, a tryboot.txt for it is left from an interrupted
-    // commit; one for the other slot is a pending install, so keep that.
+    // commit; one for the other slot is a pending install or a spent trial
+    // that failed (`try` reruns it), so keep that.
     if !already || pending_slot()? == Some(running) {
         drop_trial()?;
     }
@@ -927,41 +938,52 @@ fn rollback() -> Result<()> {
 /// one interrupted part way.
 fn switch() -> Result<()> {
     let target = running_slot()?.other();
-    let ack = {
-        let boot = BootMount::open(true)?;
+    // Decide read-only first. When config.txt already selects the target
+    // (this boot is a trial of the other slot), switching to it is a
+    // rollback: a reboot, with nothing written.
+    let (version, committed) = {
+        let _boot = BootMount::open(false)?;
         let version = slot_version(target);
         if version == "-" {
             return Err(format!("slot {} has no installed system", target.name()));
         }
-        if pending_slot()? == Some(target) {
-            return Err(format!(
-                "slot {} is an uncommitted install; boot it with `try` instead",
-                target.name()
-            ));
-        }
         let committed = committed_slot()?;
-        if committed != target && !is_good(target)? {
-            return Err(format!(
-                "slot {} has never been committed; install and try it instead",
-                target.name()
-            ));
-        }
         if committed != target {
-            if slot_version(committed) != "-" {
-                mark_good(committed)?;
+            if pending_slot()? == Some(target) {
+                return Err(format!(
+                    "slot {} is an uncommitted install; boot it with `try` instead",
+                    target.name()
+                ));
             }
-            note(&format!(
-                "switch: making slot {} ({version}) the default (was {})",
-                target.name(),
-                committed.name()
-            ));
-            write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
+            if !is_good(target)? {
+                return Err(format!(
+                    "slot {} has never been committed; install and try it instead",
+                    target.name()
+                ));
+            }
         }
+        (version, committed)
+    };
+    let ack = format!("rebooting into slot {} ({version})", target.name());
+    if committed == target {
+        note(&format!("switch: slot {} ({version}) is already the default; rebooting into it", target.name()));
+        return reboot(Some(&ack));
+    }
+    {
+        let boot = BootMount::open(true)?;
+        if slot_version(committed) != "-" {
+            mark_good(committed)?;
+        }
+        note(&format!(
+            "switch: making slot {} ({version}) the default (was {})",
+            target.name(),
+            committed.name()
+        ));
+        write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
         drop_trial()?;
         boot.finish()?;
         note(&format!("switch: slot {} ({version}) is now the default; rebooting", target.name()));
-        format!("rebooting into slot {} ({version})", target.name())
-    };
+    }
     reboot(Some(&ack)).map_err(|e| {
         format!("slot {} is now the default, but the reboot failed ({e}); restart to use it", target.name())
     })

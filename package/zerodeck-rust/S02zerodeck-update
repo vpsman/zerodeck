@@ -13,9 +13,14 @@ LOG=/data/log/boot.log
 
 case "$1" in
 start)
-	# The record first: it is bounded (status gives up within 10 s), and
-	# skipped if /data can't be written. All in a subshell, since a failed
-	# redirection there may end the shell it runs in.
+	# The guard first, always and at once: a trial boot must never lose its
+	# fallback to anything here, such as a stalled /data. It writes to the
+	# log by name (never holding it open), so the rotation below can't lose
+	# its decision; only its first line can race the rotation.
+	/usr/bin/zerodeck-update guard 300 > /dev/null 2>&1 < /dev/null &
+	# Then the record, in the background and in a subshell (a failed
+	# redirection may end the shell it runs in); skipped if /data can't be
+	# written.
 	(
 		: >> "$LOG" || exit 0
 		{
@@ -24,9 +29,7 @@ start)
 			dmesg | sed -n 's/.*initramfs: /initramfs: /p'
 		} >> "$LOG"
 		tail -n 2000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG" || rm -f "$LOG.tmp"
-	) 2>/dev/null
-	# Then the guard, always: a trial boot must never lose its fallback.
-	/usr/bin/zerodeck-update guard 300 > /dev/null 2>&1 < /dev/null &
+	) > /dev/null 2>&1 < /dev/null &
 	;;
 stop) ;;
 *) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;
