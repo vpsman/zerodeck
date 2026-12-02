@@ -4,6 +4,6 @@
 *.img
 *.img.xz
 /build.log
-/local/
+/local
 /rust/target/
 /tools/zdctl/target/

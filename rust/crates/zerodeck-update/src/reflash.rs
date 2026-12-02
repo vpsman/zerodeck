@@ -233,6 +233,9 @@ fn takeover(staging: File, ranges: &[Range]) -> ! {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::setsid();
     }
+    // Detached from the caller, this ends in a reboot whatever happens; only
+    // now may other commands be told one is coming.
+    let _ = File::create(crate::REBOOTING);
     redirect_stdio();
     let mut log = Log(OpenOptions::new().write(true).open("/dev/kmsg").ok());
     let card = OpenOptions::new()
@@ -320,7 +323,20 @@ pub fn reflash() -> Result<()> {
     };
     // The file stays open; unlinking it keeps tmpfs from showing it.
     let _ = fs::remove_file(STAGING);
-    println!("verified; writing the card and rebooting (the connection will drop)");
+    // Only now, with the image in RAM, take the update lock (and keep it:
+    // takeover never returns), so no other zerodeck-update changes the boot
+    // partition while the card is rewritten.
+    let _lock = match crate::lock(None) {
+        Ok(l) => l,
+        Err(e) => {
+            drop(staging);
+            return Err(e);
+        }
+    };
+    let _ = writeln!(
+        io::stdout(),
+        "verified; writing the card and rebooting (the connection will drop)"
+    );
     let _ = io::stdout().flush();
     takeover(staging, &ranges)
 }

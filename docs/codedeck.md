@@ -14,14 +14,16 @@ Press D on the desk launcher or run `codedeck` to open the app.
 | Add environment | Enter a name and one or more SSH destinations separated by spaces. Tab switches fields. |
 | Projects | Enter selects a project or **No Project**. P opens the project form. A lists archived threads. |
 | Create project | Enter a title and an existing absolute folder path on the selected machine. Tab switches fields. |
-| New thread | Type a first message and press Enter. Tab moves between the message, environment, project and No Project. Use Left/Right to change a chip. CodeDeck remembers the destination after a successful launch. CodeDeck asks for approvals and selects a model advertised by an enabled provider. |
+| New thread | Type a first message and press Enter. Tab to Project, Environment or Thread settings and press Enter to open the list. Choose No Project for a scratch thread on any environment. Selecting a project shows the environments that have it. CodeDeck remembers the destination after launch. |
 | Archived threads | Select a thread and press Enter to restore it. |
-| Thread | Type a message and press Enter to send. Fn arrows scroll a line, PgUp/PgDn scroll a page and End follows new text. Ctrl+K stops the run. Ctrl+A archives the thread. Tab opens settle, unsettle and snooze actions. |
+| Thread | Type a message and press Enter to send. Fn arrows scroll a line, PgUp/PgDn scroll a page and End follows new text. Ctrl+K stops the run. Ctrl+A archives the thread. Tab opens thread actions, including Thread settings. |
 | Approval | Y accepts, A accepts for the session, D declines. N starts a new thread. Up/Down scroll the request. Esc dismisses it. Reopen the thread to see it again. |
 
 F/Z/X/C act as Up/Left/Down/Right in lists and approvals. They type letters in
 text fields and the thread composer. Esc goes back one screen. Brightness,
 volume, mute and the desk's dim and blank timeouts work inside CodeDeck.
+
+Thread settings include the model, its provider-specific options, permissions and interaction mode. For a Git project, open Workspace and branch to select a checkout, switch branches, or create a worktree from a base branch. Settings in an existing thread apply on the server when selected.
 
 In either composer, hold Fn+Enter to dictate using the default microphone. Release to finish transcription on the selected environment. Left/Right move the cursor. Edit the result before pressing Enter. Run `codedeck --host NAME voice-status` to check the transcription model and configured cloud providers. Streaming dictation uses the local model on that environment.
 
@@ -67,8 +69,10 @@ has the earlier line without `permitlisten`, it upgrades that line in place.
 
 The gate's `pair` mints a five-minute pairing code and prints it. The
 sessions it leads to get `orchestration:read` for subscriptions and server
-configuration and `orchestration:operate` for thread and project actions,
-nothing more. In particular there's no `access:write`, which would let the
+configuration, `orchestration:operate` for thread and project actions, and
+`source-control:write` for switching branches and creating worktrees.
+Existing installations need the updated gate and a fresh pairing session for
+those Git operations. In particular there's no `access:write`, which would let the
 key revoke other clients' sessions and approve T3 Connect devices. So the
 deck doesn't revoke its previous session when it re-pairs: it deletes the
 old token, and since it re-pairs only in a session's last 7 days, the old

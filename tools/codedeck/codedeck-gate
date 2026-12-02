@@ -7,5 +7,5 @@ case $1 in /*) ;; *) exit 126 ;; esac
 # No access:write: it would let the key revoke other clients' sessions and
 # approve T3 Connect devices. The deck lets its old sessions expire instead.
 result=$("$1" pair --ttl 5m --label CodeDeck \
-    --scope orchestration:read --scope orchestration:operate)
+    --scope orchestration:read --scope orchestration:operate --scope source-control:write)
 printf '%s\n' "$result" | awk '/^Token: [[:alnum:]_-]+$/ { token=$2; n++ } END { if (n!=1) exit 1; print token }'

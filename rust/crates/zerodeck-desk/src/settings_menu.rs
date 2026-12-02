@@ -27,6 +27,7 @@ pub enum Row {
     Passphrase,
     Date,
     Timezone,
+    BootSlot,
     About,
 }
 impl Row {
@@ -56,6 +57,7 @@ impl Row {
                 Self::Timezone,
                 Self::Adjust(RepeatDelay),
                 Self::Adjust(RepeatRate),
+                Self::BootSlot,
                 Self::About,
             ],
         }
@@ -83,6 +85,7 @@ impl Row {
             Self::Timezone => "Timezone",
             Self::Adjust(RepeatDelay) => "Key repeat delay",
             Self::Adjust(RepeatRate) => "Key repeat rate",
+            Self::BootSlot => "Boot slot",
             Self::About => "About",
         }
     }

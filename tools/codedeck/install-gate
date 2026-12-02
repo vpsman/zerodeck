@@ -38,7 +38,7 @@ exec 9>"$HOME/.ssh/codedeck-install.lock"
 flock -x 9
 src=$(dirname "$0")/codedeck-gate
 # Earlier published gates, replaced in place: the first granted access:write.
-previous_gates="e44602c7881c618e7b9483b18a1afe49269e452ef932a3fba5fe07f6986d2a65"
+previous_gates="c1074d211ab84911732efa21734c7a6a2f64391473ba6166c16a1529d736ff97 e44602c7881c618e7b9483b18a1afe49269e452ef932a3fba5fe07f6986d2a65"
 if [ -e "$gate" ] && ! cmp -s "$src" "$gate"; then
     old_sum=$(sha256sum "$gate" | cut -d' ' -f1)
     case " $previous_gates " in

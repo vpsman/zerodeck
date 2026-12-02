@@ -12,7 +12,14 @@ pub struct Project {
     pub id: String,
     pub title: String,
     pub workspace_root: String,
+    pub repository_identity: Option<RepositoryIdentity>,
     pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryIdentity {
+    pub canonical_key: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -20,6 +27,7 @@ pub struct Project {
 pub struct ModelSelection {
     pub instance_id: String,
     pub model: String,
+    pub options: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -50,6 +58,9 @@ pub struct ThreadSummary {
     pub title: String,
     pub model_selection: ModelSelection,
     pub runtime_mode: String,
+    pub interaction_mode: String,
+    pub branch: Option<String>,
+    pub worktree_path: Option<String>,
     /// `idle`, or the latest run's status (`running`, `completed`, `failed`, ...).
     pub status: String,
     #[serde(skip)]
@@ -160,6 +171,12 @@ impl Shell {
         self.threads
             .iter()
             .filter(|t| !t.is_child() && t.archived_at.is_none())
+    }
+
+    pub fn named_projects(&self) -> impl Iterator<Item = &Project> {
+        self.projects.iter().filter(|p| {
+            p.archived_at.is_none() && !p.title.trim().eq_ignore_ascii_case("No Project")
+        })
     }
 
     pub fn project(&self, id: &str) -> Option<&Project> {

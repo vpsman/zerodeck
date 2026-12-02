@@ -15,7 +15,7 @@ terminal, Wi-Fi and disk passphrase, date and timezone fields, these keys type l
 | Launcher | `D` CodeDeck, `G` Moonlight, `T` Terminal, `W` Wi-Fi, `O` Tools, `V` VPN, `S` Settings, `P` Power; arrows and Enter |
 | Terminal | Esc goes to the shell; Esc twice within 450 ms returns to the launcher and keeps the session. Shift+PgUp/PgDn scroll back. |
 | Wi-Fi | Enter on Wi-Fi radio toggles it. `R` scans. Enter joins a network (asks for a passphrase on secured networks; Tab shows or hides it) or reconnects to a saved one. Enter on the connected network opens Disconnect, IP settings and Forget. Backspace or Delete, then Enter, also forgets a saved network. |
-| Settings | Bluetooth, Audio output, Volume, Brightness, Microphone, VPN and Ethernet appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate and About. |
+| Settings | Bluetooth, Audio output, Volume, Brightness, Microphone, VPN and Ethernet appear first. Below the divider, Display & sleep holds the dim, blank and sleep delays and HDMI resolution. Security holds Lock passcode, Auto-lock and Disk passphrase. System holds Local time, Timezone, Key repeat delay, Key repeat rate, Boot slot and About. |
 | Settings controls | F/Z/X/C work as menu arrows. Use Up/Down to select, Left/Right to adjust a value and Enter to open a page or editor. Esc returns to the row you opened. |
 | Tools | Select Files, Monitor, Ping or Traceroute with Up/Down and Enter. For Ping or Traceroute, type a host or IP address and press Enter. Esc stops the command and returns to Tools. |
 | Monitor | CPU per core, RAM, SoC temperature, battery, uptime, largest processes |
@@ -80,6 +80,8 @@ unlock." Switch the device off. The count lives in `/run`, so a reboot clears it
 passphrase. The delay counts time since boot, so changing the clock does not shorten it.
 
 Held keys repeat, Backspace and the arrows included: by default the first repeat comes after 400 ms, then 25 per second. Settings → System → Key repeat delay (150–1000 ms) and Key repeat rate (5–50 per second, or Off) tune it; the change applies at once, for every app, and is kept in `/data/zerodeck/desk.conf`.
+
+Settings → System → Boot slot shows the A/B slot that is running. Enter shows the other slot's release; confirming makes that slot the default and restarts into it (`zerodeck-update switch`). There is no trial boot: the device keeps booting the other slot until you switch back or install an update. Only a slot that has been committed (came up healthy after an update) can be chosen; an update that hasn't passed its trial boot, one that was rolled back, or one interrupted part way is refused. Each switch is recorded in `/data/log/boot.log`.
 
 Settings → Audio output and Settings → Microphone each have a Stream priority
 row. Select a route with Up or Down and move it earlier with Left or later

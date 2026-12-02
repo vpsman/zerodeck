@@ -37,6 +37,7 @@ enum Dialog {
     Password(Network),
     Forget(Network),
     Power(bool),
+    BootSlot(system::Slots),
 }
 fn navigation_key(view: View, dialog: Option<&Dialog>, key: Key) -> Key {
     if view == View::Terminal
@@ -70,6 +71,7 @@ pub struct Apps<R> {
     pub mic_status: Reading,
     pub vpn_status: Reading,
     pin_status: Reading,
+    slots: Option<system::Slots>,
     pub view: View,
     diagnostic: Diagnostic,
     pub output: Option<Output>,
@@ -122,6 +124,7 @@ impl<R: Readings> Apps<R> {
             mic_status: Default::default(),
             vpn_status: Default::default(),
             pin_status: Default::default(),
+            slots: None,
             view: View::Home,
             diagnostic: Diagnostic::Ping,
             output: None,
@@ -272,6 +275,7 @@ impl<R: Readings> Apps<R> {
         if let Some(d) = &self.dialog {
             let mask;
             let detail_text;
+            let slot_title;
             let (title, detail, input, action) = match d {
                 Dialog::Ssid => (
                     "Add network",
@@ -361,6 +365,15 @@ impl<R: Readings> Apps<R> {
                     None,
                     "Enter  Shut down",
                 ),
+                Dialog::BootSlot(slots) => {
+                    slot_title = format!("Boot slot {}?", slots.other.to_ascii_uppercase());
+                    (
+                        slot_title.as_str(),
+                        slots.other_version.as_str(),
+                        None,
+                        "Enter  Restart",
+                    )
+                }
             };
             let hint = match (d, self.reveal) {
                 (Dialog::Password(_) | Dialog::Passphrase(_), false) => Some("Tab  Show"),
@@ -573,6 +586,10 @@ impl<R: Readings> Apps<R> {
                         Row::Hdmi => s.hdmi.label(),
                         Row::Date => self.date.clone(),
                         Row::Timezone => s.tz.clone(),
+                        Row::BootSlot => self.slots.as_ref().map_or_else(
+                            || "...".into(),
+                            |s| format!("Slot {}", s.running.to_ascii_uppercase()),
+                        ),
                         _ => String::new(),
                     };
                     let detail = if i == self.selected {
@@ -955,6 +972,7 @@ impl<R: Readings> Apps<R> {
                 Dialog::Forget(n) => self.connection()?.forget(n.saved.unwrap())?,
                 Dialog::Password(n) => self.connection()?.join(n, &self.input)?,
                 Dialog::Power(restart) => system::power(*restart)?,
+                Dialog::BootSlot(_) => system::switch_slot()?,
             }
             self.dialog = None;
             self.input.clear();
@@ -1286,6 +1304,9 @@ impl<R: Readings> Apps<R> {
                         self.group = Some(group);
                         self.selected = 0;
                         self.pin_status.refresh();
+                        if group == Group::System {
+                            self.slots = self.readings.slots().ok();
+                        }
                     }
                     Row::Date => {
                         self.input = self.date.clone();
@@ -1312,6 +1333,17 @@ impl<R: Readings> Apps<R> {
                         }) {
                             self.media.notice = e.to_string();
                         }
+                    }
+                    Row::BootSlot => {
+                        let slots = self.readings.slots()?;
+                        if slots.other_version == "-" {
+                            return Err(io::Error::other(format!(
+                                "Slot {} has no system installed",
+                                slots.other.to_ascii_uppercase()
+                            )));
+                        }
+                        self.slots = Some(slots.clone());
+                        self.dialog = Some(Dialog::BootSlot(slots));
                     }
                     Row::About => {
                         self.rows = self.readings.about();

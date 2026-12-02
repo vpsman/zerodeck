@@ -112,14 +112,13 @@ pub fn screenshots(dir: &Path) -> io::Result<()> {
     app.enter(Screen::FirstMessage);
     app.draft = "Check the panel timing".into();
     save(&mut app, "new-thread")?;
-    for (focus, name) in [
-        (1, "new-environment"),
-        (2, "new-project"),
-        (3, "new-no-project"),
-    ] {
-        app.focus = focus;
-        save(&mut app, name)?;
-    }
+    app.project_menu();
+    save(&mut app, "new-project")?;
+    app.environment_menu();
+    save(&mut app, "new-environment")?;
+    app.menu = None;
+    app.project.clear();
+    save(&mut app, "new-no-project")?;
     app.focus = 0;
     app.recording_label = "Recording".into();
     app.transcript = "Check panel timing".into();
@@ -134,7 +133,7 @@ pub fn screenshots(dir: &Path) -> io::Result<()> {
     save(&mut app, "thread-actions")?;
     app.thread.id = "done".into();
     save(&mut app, "unsettle-action")?;
-    app.selected = 4;
+    app.selected = 5;
     save(&mut app, "unsnooze-action")?;
     app.enter(Screen::Thread);
     app.thread = Thread::new("lcd");

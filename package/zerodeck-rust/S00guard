@@ -1,0 +1,16 @@
+#!/bin/sh
+# After a tryboot into a new slot, reboot back to the committed slot unless
+# the new one is committed in time (zerodeck-update commit). Started first
+# of all the init scripts (S00guard sorts before S00rtc), so a trial slot
+# that hangs in any later one still falls back. The guard writes its own
+# lines to /data/log/boot.log by name, from detached threads, so nothing it
+# needs depends on /data. Its first line usually comes before S00rtc sets the
+# clock, so it is stamped around 1970-01-01 (its timers are monotonic).
+
+case "$1" in
+start)
+	/usr/bin/zerodeck-update guard 300 > /dev/null 2>&1 < /dev/null &
+	;;
+stop) ;;
+*) echo "Usage: $0 {start|stop}" >&2; exit 1 ;;
+esac

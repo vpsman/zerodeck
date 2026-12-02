@@ -93,8 +93,8 @@ impl App {
             return (i, self.prefs.project.clone());
         }
         let project = shell
-            .and_then(|s| s.project(&self.prefs.project))
-            .filter(|p| p.archived_at.is_none() && self.hosts[i].url == self.prefs.environment);
+            .and_then(|s| s.named_projects().find(|p| p.id == self.prefs.project))
+            .filter(|_| self.hosts[i].url == self.prefs.environment);
         (i, project.map(|p| p.id.clone()).unwrap_or_default())
     }
     pub(super) fn new_thread(&mut self) {
@@ -105,6 +105,7 @@ impl App {
         let (i, id) = self.destination();
         self.unsubscribe_thread();
         self.activate(i);
+        self.settings = Settings::default();
         self.project = id;
         self.draft.clear();
         self.focus = 0;

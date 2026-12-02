@@ -58,6 +58,8 @@ define ZERODECK_RUST_INSTALL_TARGET_CMDS
 endef
 
 define ZERODECK_RUST_INSTALL_INIT_SYSV
+	$(INSTALL) -D -m 0755 $(ZERODECK_RUST_PKGDIR)/S00guard \
+		$(TARGET_DIR)/etc/init.d/S00guard
 	$(INSTALL) -D -m 0755 $(ZERODECK_RUST_PKGDIR)/S02zerodeck-update \
 		$(TARGET_DIR)/etc/init.d/S02zerodeck-update
 endef
