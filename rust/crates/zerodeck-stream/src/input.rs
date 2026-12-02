@@ -201,6 +201,8 @@ pub fn forward(
     let mut physical = Mods::default();
     let mut last = Instant::now();
     let mut esc = None::<Instant>;
+    // The built-in Tab: a tap goes to the host on release, a hold sleeps.
+    let mut tab = None::<Instant>;
     let mut open: HashMap<PathBuf, Input> = HashMap::new();
     let mut mods = Mods::default();
     let mut fn_layer = false;
@@ -232,6 +234,10 @@ pub fn forward(
         if esc.is_some_and(|t| t.elapsed() >= Duration::from_secs(1)) {
             release_all(mods);
             return None;
+        }
+        if tab.is_some_and(|t| t.elapsed() >= ::input::TAB_HOLD) {
+            release_all(mods);
+            return Some((true, last));
         }
         if last_scan.elapsed() > Duration::from_secs(2) {
             scan(&mut open);
@@ -305,6 +311,16 @@ pub fn forward(
                         if code == 38 && physical.ctrl && physical.alt && down {
                             release_all(mods);
                             return Some((false, last));
+                        }
+                        if code == 15 && input.built_in {
+                            if value == 1 {
+                                tab = Some(Instant::now());
+                            }
+                            if value == 0 && tab.take().is_some() {
+                                key_event(code, 1, mods, true);
+                                key_event(code, 0, mods, true);
+                            }
+                            continue;
                         }
                         if code == 1 && input.built_in {
                             if value == 1 {
