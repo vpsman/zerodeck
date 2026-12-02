@@ -161,9 +161,9 @@ fn lock(wait: Option<Duration>) -> Result<File> {
     Ok(f)
 }
 
-/// Ask init to reboot, then keep the command lock until the reset: busybox
-/// `reboot` returns at once and shutdown takes a while, and no other
-/// command may change the slots in between.
+/// Ask init to reboot, then keep the command lock until the reset (see
+/// `park_until_reset`): shutdown takes a while, and no other command may
+/// change the slots in between.
 /// `ack` is printed once init has accepted the reboot (the desk waits for
 /// it); a caller that has gone away can't stop the reboot.
 fn reboot(ack: Option<&str>) -> Result<()> {
@@ -202,6 +202,26 @@ fn reboot_sigterm_held(ack: Option<&str>) -> Result<()> {
         out(ack);
     }
     sigterm(libc::SIG_UNBLOCK);
+    park_until_reset()
+}
+
+/// After asking init to reboot: wait for shutdown to end us (its SIGTERM,
+/// well within 2 minutes; rcK is capped at 20 s). BusyBox init only acts on
+/// the request once its startup scripts have finished, so if a broken slot
+/// hangs in them, reboot through the kernel directly instead. The boot
+/// partition has nothing pending, and the root and /data are journalled.
+fn park_until_reset() -> ! {
+    let until = std::time::Instant::now() + Duration::from_secs(120);
+    while std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || {
+        unsafe { libc::sync() };
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(Duration::from_secs(10));
+    unsafe { libc::reboot(libc::RB_AUTOBOOT) };
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
@@ -238,7 +258,7 @@ fn note(msg: &str) {
         t.tm_min,
         t.tm_sec
     );
-    if let Ok(mut f) = OpenOptions::new().append(true).open(BOOT_LOG) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(BOOT_LOG) {
         // Synced, so a power cut right after a slot change still leaves the
         // line that explains the next boot.
         let _ = f.write_all(line.as_bytes()).and_then(|()| f.sync_data());
@@ -1115,35 +1135,50 @@ fn status() -> Result<()> {
 /// stop it.
 fn guard(secs: u64) -> Result<()> {
     // The guard's own lines never hold it up: each is written from a
-    // detached thread, so a stalled /data can't delay its timer or its
-    // reboot. Tagged with this boot's id, since one can land above the
-    // boot's header in the record.
+    // detached thread (if one can be started at all), so a stalled /data
+    // can't delay its timer or its reboot; before acting it waits at most
+    // 2 s for a line to land. Tagged with this boot's id, since one can land
+    // above the boot's header in the record.
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|b| b.trim().chars().take(8).collect::<String>())
         .unwrap_or_default();
-    let say = |msg: &str| {
+    let say = |msg: &str| -> Option<std::sync::mpsc::Receiver<()>> {
         let line = format!("guard {boot}: {msg}");
-        std::thread::spawn(move || note(&line))
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                note(&line);
+                let _ = tx.send(());
+            })
+            .ok()
+            .map(|_| rx)
+    };
+    let landed = |said: Option<std::sync::mpsc::Receiver<()>>| {
+        if let Some(rx) = said {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
     };
     let running = running_slot()?;
     let committed = || -> Result<Slot> {
         let _boot = BootMount::open(false)?;
         committed_slot()
     };
+    let mut said = None;
     let on_trial = match lock(None) {
         Ok(_lock) => match committed() {
             Ok(c) => c != running,
             Err(e) => {
-                say(&format!("{e}; going by the tryboot flag"));
+                said = say(&format!("{e}; going by the tryboot flag"));
                 tryboot_flag()
             }
         },
         Err(e) => {
-            say(&format!("{e}; going by the tryboot flag"));
+            said = say(&format!("{e}; going by the tryboot flag"));
             tryboot_flag()
         }
     };
     if !on_trial {
+        landed(said);
         return Ok(());
     }
     say(&format!(
@@ -1154,14 +1189,16 @@ fn guard(secs: u64) -> Result<()> {
     let held = lock(None);
     if held.is_err() && Path::new(REBOOTING).exists() {
         // Another command has already asked for a reboot.
-        say("a reboot is already in progress");
-        return ask_init_to_reboot();
+        landed(say("a reboot is already in progress"));
+        ask_init_to_reboot()?;
+        park_until_reset()
     }
     if held.is_ok() {
         match committed() {
             Ok(c) if c == running => {
-                // Not rebooting, so wait for the line before exiting.
-                let _ = say(&format!("slot {} was committed", running.name())).join();
+                // Not rebooting: let other commands in, then let the line land.
+                drop(held);
+                landed(say(&format!("slot {} was committed", running.name())));
                 return Ok(());
             }
             Ok(_) => {}
@@ -1172,10 +1209,13 @@ fn guard(secs: u64) -> Result<()> {
     }
     // Nothing is written to the boot partition: the reset alone boots
     // config.txt's slot (see rollback).
-    say(&format!("slot {} was not committed; rebooting", running.name()));
+    landed(say(&format!("slot {} was not committed; rebooting", running.name())));
     match held {
         Ok(_lock) => reboot(None),
-        Err(_) => ask_init_to_reboot(),
+        Err(_) => {
+            ask_init_to_reboot()?;
+            park_until_reset()
+        }
     }
 }
 

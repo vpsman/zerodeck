@@ -1160,7 +1160,7 @@ fn run(args: &[String]) -> Result<()> {
             print!(
                 "{}",
                 cfg.device(
-                    "dmesg; echo; echo '--- /data/log/messages'; tail -n 100 /data/log/messages 2>&1; echo; echo '--- /data/log/boot.log'; tail -n 100 /data/log/boot.log 2>&1; true"
+                    "dmesg; echo; echo '--- /data/log/messages'; tail -n 100 /data/log/messages 2>&1; echo; echo '--- /data/log/boot.log'; cat /data/log/boot.log.1 /data/log/boot.log 2>/dev/null | tail -n 100; true"
                 )?
             );
             Ok(())
