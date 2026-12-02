@@ -416,8 +416,13 @@ fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_in_place(path: &Path, data: &[u8]) -> Result<()> {
-    let mut f = File::create(path).map_err(err(path.display()))?;
+/// Write a file that must not exist yet (never truncates one).
+fn write_new(path: &Path, data: &[u8]) -> Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(err(path.display()))?;
     f.write_all(data).map_err(err(path.display()))?;
     f.sync_all().map_err(err(path.display()))
 }
@@ -528,6 +533,7 @@ fn install() -> Result<()> {
     let mut input = stdin.lock();
     let mut reader = tar::Reader::new(&mut input);
     let mut manifest: Option<(Manifest, String)> = None;
+    let mut cmdline: Option<Vec<u8>> = None;
     let mut seen = Vec::new();
 
     while let Some(entry) = reader.next_entry().map_err(err("bundle"))? {
@@ -576,6 +582,17 @@ fn install() -> Result<()> {
                 }
             }
             got
+        } else if name == "boot/cmdline.txt" {
+            // Kept in memory and written once, with @ROOT@ filled in, after
+            // the loop: rewriting a file already on the FAT would truncate
+            // it, which can free its clusters before its entry changes.
+            if size > 65536 {
+                return Err(format!("{name}: {size} bytes is too big"));
+            }
+            let mut text = Vec::new();
+            let got = reader.copy(&entry, |r| copy_hashed(r, &mut text, size))?;
+            cmdline = Some(text);
+            got
         } else if let Some(rel) = name.strip_prefix("boot/") {
             if rel.contains("..") || rel.starts_with('/') {
                 return Err(format!("unsafe path {name}"));
@@ -607,16 +624,17 @@ fn install() -> Result<()> {
         return Err("bundle has no rootfs.ext4".into());
     }
 
-    // Written in place, not via write_replace: nothing reads this slot until
-    // tryboot.txt names it, and a rename could leave two names on one chain
-    // for a later install to free twice.
-    let cmdline_path = slot_dir.join("cmdline.txt");
-    let cmdline = fs::read_to_string(&cmdline_path).map_err(err("boot/cmdline.txt"))?;
-    write_in_place(
-        &cmdline_path,
+    // Both new files, written once: nothing reads this slot until
+    // tryboot.txt names it, and neither a rename (two names on one chain)
+    // nor a truncation (clusters freed before the entry changes) can leave
+    // a later install something to free twice.
+    let cmdline = String::from_utf8(cmdline.ok_or("bundle is missing boot/cmdline.txt")?)
+        .map_err(err("boot/cmdline.txt"))?;
+    write_new(
+        &slot_dir.join("cmdline.txt"),
         cmdline.replace("@ROOT@", target.root_dev()).as_bytes(),
     )?;
-    write_in_place(&slot_dir.join("manifest"), text.as_bytes())?;
+    write_new(&slot_dir.join("manifest"), text.as_bytes())?;
 
     // Everything the slot needs is on the card before tryboot.txt points
     // at it.
@@ -703,12 +721,12 @@ fn device_size(dev: &str) -> Result<u64> {
 
 /// Set the firmware's one-shot tryboot flag through the VideoCore mailbox,
 /// so an ordinary (clean) reboot then loads tryboot.txt.
-fn set_tryboot_flag() -> Result<()> {
+fn set_tryboot_flag(on: bool) -> Result<()> {
     const IOCTL_MBOX_PROPERTY: libc::c_ulong = 0xC008_6400; // _IOWR(100, 0, char *)
     const SET_REBOOT_FLAGS: u32 = 0x0003_8064;
     #[repr(C, align(16))]
     struct Msg([u32; 7]);
-    let mut msg = Msg([7 * 4, 0, SET_REBOOT_FLAGS, 4, 0, 1, 0]);
+    let mut msg = Msg([7 * 4, 0, SET_REBOOT_FLAGS, 4, 0, u32::from(on), 0]);
     let f = OpenOptions::new()
         .read(true)
         .write(true)
@@ -740,11 +758,18 @@ fn try_boot() -> Result<()> {
         (slot, slot_version(slot))
     };
     note(&format!("try: slot {} ({version}): setting the tryboot flag and rebooting", slot.name()));
-    if let Err(e) = set_tryboot_flag() {
+    if let Err(e) = set_tryboot_flag(true) {
         note(&format!("try: {e}"));
         return Err(e);
     }
-    reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())))
+    let rebooted = reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())));
+    // Only reached if the reboot couldn't be requested: disarm the flag, so
+    // some later, unrelated reboot doesn't start the trial.
+    let _ = set_tryboot_flag(false);
+    if let Err(e) = &rebooted {
+        note(&format!("try: {e}; tryboot flag cleared"));
+    }
+    rebooted
 }
 
 fn commit() -> Result<()> {
@@ -761,6 +786,12 @@ fn commit() -> Result<()> {
     }
     mark_good(running)?;
     if !already {
+        note(&format!(
+            "commit: making slot {} ({}) the default (was {})",
+            running.name(),
+            release_version(),
+            previous.name()
+        ));
         write_replace(&boot_path("config.txt"), slot_config(running)?.as_bytes())?;
     }
     // The trial that got us here is spent. When the running slot was
@@ -832,6 +863,11 @@ fn switch() -> Result<()> {
             if slot_version(committed) != "-" {
                 mark_good(committed)?;
             }
+            note(&format!(
+                "switch: making slot {} ({version}) the default (was {})",
+                target.name(),
+                committed.name()
+            ));
             write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
         }
         drop_trial()?;
@@ -839,7 +875,9 @@ fn switch() -> Result<()> {
         note(&format!("switch: slot {} ({version}) is now the default; rebooting", target.name()));
         format!("rebooting into slot {} ({version})", target.name())
     };
-    reboot(Some(&ack))
+    reboot(Some(&ack)).map_err(|e| {
+        format!("slot {} is now the default, but the reboot failed ({e}); restart to use it", target.name())
+    })
 }
 
 /// Remove a directory tree on the FAT, keeping each directory's files open
@@ -1041,6 +1079,16 @@ fn main() -> ExitCode {
     };
     // guard and reflash take the lock themselves (reflash once the image is
     // in RAM, so a stalled upload never holds it).
+    // A command that changes the boot partition runs to completion: a
+    // dropped terminal or Ctrl-C mustn't stop it part way (shutdown's
+    // SIGTERM still does, which is what a reboot needs).
+    if !matches!(args.first(), Some(&"status") | None) {
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+        }
+    }
     let _lock = match args.first() {
         Some(&("guard" | "reflash")) | None => None,
         Some(_) => match lock(wait) {

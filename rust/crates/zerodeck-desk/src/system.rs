@@ -99,6 +99,11 @@ pub fn switch_slot() -> io::Result<()> {
         return Ok(());
     }
     let status = child.wait()?;
+    // Killed by a signal before printing: shutdown got to it first, so the
+    // reboot is already under way.
+    if std::os::unix::process::ExitStatusExt::signal(&status).is_some() {
+        return Ok(());
+    }
     let msg = fs::read_to_string(errors).unwrap_or_default();
     Err(io::Error::other(if status.success() {
         "The switch didn't restart the device".to_string()
