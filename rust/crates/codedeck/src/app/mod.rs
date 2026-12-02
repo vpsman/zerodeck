@@ -253,6 +253,10 @@ impl App {
                         {
                             self.project.clear();
                         }
+                        if matches!(action, Action::SettingSaved) {
+                            // Show what the thread really has.
+                            self.open_settings();
+                        }
                         self.notice = e.to_string();
                     }
                     Ok(value) => match action {
@@ -267,7 +271,9 @@ impl App {
                         }
                         Action::Config => self.config_loaded(value),
                         Action::Refs => self.refs_loaded(value),
-                        Action::SettingSaved => self.open_settings(),
+                        // The thread list may not have the change yet; the menu shows
+                        // what was saved.
+                        Action::SettingSaved => self.settings_menu(),
                         Action::BranchSwitched(branch) => self.save_workspace(
                             self.settings.workspace["worktreePath"].clone(),
                             &branch,
@@ -292,7 +298,7 @@ impl App {
                                     &self.project,
                                     &self.draft,
                                     Some(model),
-                                    "approval-required",
+                                    commands::DEFAULT_RUNTIME_MODE,
                                 );
                                 if !self.settings.model.is_null() {
                                     payload["modelSelection"] = self.settings.model.clone();

@@ -8,6 +8,8 @@ pub const SUBSCRIBE_SHELL: &str = "orchestration.subscribeShell";
 pub const SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
 pub const DISPATCH: &str = "orchestration.dispatchCommand";
 pub const LAUNCH_THREAD: &str = "orchestration.launchThread";
+/// New threads run in Auto unless the thread settings pick another mode.
+pub const DEFAULT_RUNTIME_MODE: &str = "auto";
 
 /// How to answer an approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
