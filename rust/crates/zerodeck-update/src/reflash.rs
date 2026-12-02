@@ -233,6 +233,9 @@ fn takeover(staging: File, ranges: &[Range]) -> ! {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::setsid();
     }
+    // Detached from the caller, this ends in a reboot whatever happens; only
+    // now may other commands be told one is coming.
+    let _ = File::create(crate::REBOOTING);
     redirect_stdio();
     let mut log = Log(OpenOptions::new().write(true).open("/dev/kmsg").ok());
     let card = OpenOptions::new()
@@ -330,8 +333,10 @@ pub fn reflash() -> Result<()> {
             return Err(e);
         }
     };
-    let _ = File::create(crate::REBOOTING);
-    println!("verified; writing the card and rebooting (the connection will drop)");
+    let _ = writeln!(
+        io::stdout(),
+        "verified; writing the card and rebooting (the connection will drop)"
+    );
     let _ = io::stdout().flush();
     takeover(staging, &ranges)
 }

@@ -80,15 +80,16 @@ fn slots() -> io::Result<Slots> {
 /// partition must finish. It prints "rebooting ..." only once the switch
 /// is on the card and the reboot is next, then doesn't return; anything
 /// else ends with it exiting and an error on stderr (to a file, so the
-/// child never writes to a closed pipe).
+/// child never writes to a closed pipe; in /run, which only root can write,
+/// since the desk runs as root and /tmp would let anyone plant a symlink).
 pub fn switch_slot() -> io::Result<()> {
     use io::BufRead;
-    let errors = std::env::temp_dir().join("zerodeck-switch.err");
+    let errors = Path::new("/run/zerodeck-switch.err");
     let mut child = Command::new("zerodeck-update")
         .arg("switch")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(fs::File::create(&errors)?)
+        .stderr(fs::File::create(errors)?)
         .spawn()?;
     let mut line = String::new();
     if let Some(out) = child.stdout.take() {
@@ -98,7 +99,7 @@ pub fn switch_slot() -> io::Result<()> {
         return Ok(());
     }
     let status = child.wait()?;
-    let msg = fs::read_to_string(&errors).unwrap_or_default();
+    let msg = fs::read_to_string(errors).unwrap_or_default();
     Err(io::Error::other(if status.success() {
         "The switch didn't restart the device".to_string()
     } else {

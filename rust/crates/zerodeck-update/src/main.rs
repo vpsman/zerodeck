@@ -164,7 +164,9 @@ fn lock(wait: Option<Duration>) -> Result<File> {
 /// Ask init to reboot, then keep the command lock until the reset: busybox
 /// `reboot` returns at once and shutdown takes a while, and no other
 /// command may change the slots in between.
-fn reboot() -> Result<()> {
+/// `ack` is printed once init has accepted the reboot (the desk waits for
+/// it); a caller that has gone away can't stop the reboot.
+fn reboot(ack: Option<&str>) -> Result<()> {
     // Best effort: a full /run must never stop a reboot.
     let marked = File::create(REBOOTING).is_ok();
     if let Err(e) = run("reboot", &[]) {
@@ -173,13 +175,23 @@ fn reboot() -> Result<()> {
         }
         return Err(e);
     }
+    if let Some(ack) = ack {
+        out(ack);
+    }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
 }
 
+/// Print a line for the caller, ignoring a caller that has gone away
+/// (println! would panic on a closed pipe, part way through a change).
+fn out(msg: &str) {
+    let _ = writeln!(io::stdout(), "{msg}");
+}
+
 /// Append a line to the boot record (/data/log/boot.log, see
-/// S02zerodeck-update), so a slot change can be traced. Best effort.
+/// S02zerodeck-update), so a slot change can be traced. Best effort; never
+/// fails or panics.
 fn note(msg: &str) {
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     let now = unsafe { libc::time(std::ptr::null_mut()) };
@@ -194,7 +206,9 @@ fn note(msg: &str) {
         t.tm_sec
     );
     if let Ok(mut f) = OpenOptions::new().append(true).open(BOOT_LOG) {
-        let _ = f.write_all(line.as_bytes());
+        // Synced, so a power cut right after a slot change still leaves the
+        // line that explains the next boot.
+        let _ = f.write_all(line.as_bytes()).and_then(|()| f.sync_data());
     }
 }
 
@@ -373,7 +387,8 @@ fn slot_version(slot: Slot) -> String {
 ///
 /// The temporary name is always new: one left by a power cut may share its
 /// clusters with the file it was renamed over, so it is never reused,
-/// truncated or deleted.
+/// truncated or deleted. (Only used in the root directory, for config.txt
+/// and tryboot.txt, which nothing removes as a tree.)
 fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let (tmp, mut f) = (0..1000)
@@ -399,6 +414,12 @@ fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
     fsync_path(path.parent().unwrap_or(Path::new(BOOT)))?;
     drop(replaced);
     Ok(())
+}
+
+fn write_in_place(path: &Path, data: &[u8]) -> Result<()> {
+    let mut f = File::create(path).map_err(err(path.display()))?;
+    f.write_all(data).map_err(err(path.display()))?;
+    f.sync_all().map_err(err(path.display()))
 }
 
 fn slot_config(slot: Slot) -> Result<String> {
@@ -586,13 +607,16 @@ fn install() -> Result<()> {
         return Err("bundle has no rootfs.ext4".into());
     }
 
+    // Written in place, not via write_replace: nothing reads this slot until
+    // tryboot.txt names it, and a rename could leave two names on one chain
+    // for a later install to free twice.
     let cmdline_path = slot_dir.join("cmdline.txt");
     let cmdline = fs::read_to_string(&cmdline_path).map_err(err("boot/cmdline.txt"))?;
-    write_replace(
+    write_in_place(
         &cmdline_path,
         cmdline.replace("@ROOT@", target.root_dev()).as_bytes(),
     )?;
-    write_replace(&slot_dir.join("manifest"), text.as_bytes())?;
+    write_in_place(&slot_dir.join("manifest"), text.as_bytes())?;
 
     // Everything the slot needs is on the card before tryboot.txt points
     // at it.
@@ -601,7 +625,7 @@ fn install() -> Result<()> {
     write_replace(&boot_path("tryboot.txt"), slot_config(target)?.as_bytes())?;
     boot.finish()?;
     note(&format!("install: slot {} has {}, ready to try", target.name(), m.version));
-    println!("installed {} into slot {}", m.version, target.name());
+    out(&format!("installed {} into slot {}", m.version, target.name()));
     Ok(())
 }
 
@@ -715,10 +739,12 @@ fn try_boot() -> Result<()> {
         }
         (slot, slot_version(slot))
     };
-    set_tryboot_flag()?;
-    println!("rebooting into slot {} ({version}) once", slot.name());
-    note(&format!("try: rebooting into slot {} ({version}) once", slot.name()));
-    reboot()
+    note(&format!("try: slot {} ({version}): setting the tryboot flag and rebooting", slot.name()));
+    if let Err(e) = set_tryboot_flag() {
+        note(&format!("try: {e}"));
+        return Err(e);
+    }
+    reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())))
 }
 
 fn commit() -> Result<()> {
@@ -750,9 +776,9 @@ fn commit() -> Result<()> {
         note(&format!("commit: slot {} ({})", running.name(), release_version()));
     }
     if already {
-        println!("slot {} is already committed", running.name());
+        out(&format!("slot {} is already committed", running.name()));
     } else {
-        println!("committed slot {} ({})", running.name(), release_version());
+        out(&format!("committed slot {} ({})", running.name(), release_version()));
     }
     Ok(())
 }
@@ -772,9 +798,8 @@ fn rollback() -> Result<()> {
         boot.finish()?;
         committed
     };
-    println!("rebooting into committed slot {}", committed.name());
     note(&format!("rollback: rebooting into committed slot {}", committed.name()));
-    reboot()
+    reboot(Some(&format!("rebooting into committed slot {}", committed.name())))
 }
 
 /// Make the other slot the default and reboot into it: a manual switch, e.g.
@@ -784,7 +809,7 @@ fn rollback() -> Result<()> {
 /// one interrupted part way.
 fn switch() -> Result<()> {
     let target = running_slot()?.other();
-    {
+    let ack = {
         let boot = BootMount::open(true)?;
         let version = slot_version(target);
         if version == "-" {
@@ -811,10 +836,10 @@ fn switch() -> Result<()> {
         }
         drop_trial()?;
         boot.finish()?;
-        println!("rebooting into slot {} ({version})", target.name());
         note(&format!("switch: slot {} ({version}) is now the default; rebooting", target.name()));
-    }
-    reboot()
+        format!("rebooting into slot {} ({version})", target.name())
+    };
+    reboot(Some(&ack))
 }
 
 /// Remove a directory tree on the FAT, keeping each directory's files open
@@ -828,18 +853,28 @@ fn remove_tree(dir: &Path) -> Result<()> {
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
     let mut pinned = Vec::new();
-    for entry in entries {
-        let path = entry.map_err(err(dir.display()))?.path();
-        let meta = fs::symlink_metadata(&path).map_err(err(path.display()))?;
-        if meta.is_dir() {
-            remove_tree(&path)?;
-        } else {
-            pinned.push(File::open(&path).map_err(err(path.display()))?);
-            fs::remove_file(&path).map_err(err(path.display()))?;
+    let walked = (|| -> Result<()> {
+        for entry in entries {
+            let path = entry.map_err(err(dir.display()))?.path();
+            let meta = fs::symlink_metadata(&path).map_err(err(path.display()))?;
+            if meta.is_dir() {
+                remove_tree(&path)?;
+            } else {
+                pinned.push(File::open(&path).map_err(err(path.display()))?);
+                fs::remove_file(&path).map_err(err(path.display()))?;
+                if pinned.len() >= 64 {
+                    fsync_path(dir)?;
+                    pinned.clear();
+                }
+            }
         }
-    }
+        Ok(())
+    })();
+    // Even after an error: only release what was removed once that is on
+    // the card.
     fsync_path(dir)?;
     drop(pinned);
+    walked?;
     let pinned = File::open(dir).map_err(err(dir.display()))?;
     fs::remove_dir(dir).map_err(err(dir.display()))?;
     fsync_path(dir.parent().unwrap_or(Path::new(BOOT)))?;
@@ -979,7 +1014,7 @@ fn guard(secs: u64) -> Result<()> {
         Err(e) => say(&format!("no lock ({e}); not clearing the trial")),
     }
     match held {
-        Ok(_lock) => reboot(),
+        Ok(_lock) => reboot(None),
         Err(_) => run("reboot", &[]),
     }
 }
