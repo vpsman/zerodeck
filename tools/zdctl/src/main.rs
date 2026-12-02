@@ -395,7 +395,10 @@ fn wait_down(cfg: &Config, timeout: Duration) {
 }
 
 fn boot_id(cfg: &Config) -> Result<String> {
-    Ok(cfg.device("cat /proc/sys/kernel/random/boot_id")?.trim().to_string())
+    Ok(cfg
+        .device("cat /proc/sys/kernel/random/boot_id")?
+        .trim()
+        .to_string())
 }
 
 fn reboot_and_wait(cfg: &Config, cmd: &str) -> Result<()> {

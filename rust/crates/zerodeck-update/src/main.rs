@@ -116,7 +116,9 @@ fn release_version() -> String {
 }
 
 fn is_mounted(target: &str) -> bool {
-    mounts().iter().any(|(dev, dir, _)| dev == target || dir == target)
+    mounts()
+        .iter()
+        .any(|(dev, dir, _)| dev == target || dir == target)
 }
 
 /// (device, mount point, options) for each line of /proc/mounts.
@@ -141,7 +143,11 @@ fn lock(wait: Option<Duration>) -> Result<File> {
         .open(LOCK)
         .map_err(err(LOCK))?;
     let deadline = wait.map(|w| std::time::Instant::now() + w);
-    let op = if wait.is_some() { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
+    let op = if wait.is_some() {
+        libc::LOCK_EX | libc::LOCK_NB
+    } else {
+        libc::LOCK_EX
+    };
     while unsafe { libc::flock(f.as_raw_fd(), op) } != 0 {
         let e = io::Error::last_os_error();
         match deadline {
@@ -181,7 +187,10 @@ fn reboot(ack: Option<&str>) -> Result<()> {
 /// try's tryboot flag already set). Init syncs during its own shutdown.
 fn ask_init_to_reboot() -> Result<()> {
     if unsafe { libc::kill(1, libc::SIGTERM) } != 0 {
-        return Err(format!("asking init to reboot: {}", io::Error::last_os_error()));
+        return Err(format!(
+            "asking init to reboot: {}",
+            io::Error::last_os_error()
+        ));
     }
     Ok(())
 }
@@ -357,7 +366,9 @@ impl BootMount {
                 }
                 at_boot = Some(opts.split(',').any(|o| o == "rw"));
             } else if dev == BOOT_DEV {
-                return Err(format!("{BOOT_DEV} is also mounted at {dir}; unmount it first"));
+                return Err(format!(
+                    "{BOOT_DEV} is also mounted at {dir}; unmount it first"
+                ));
             }
         }
         let card = if rw {
@@ -792,8 +803,16 @@ fn install() -> Result<()> {
     boot.persist()?;
     write_replace(&boot_path("tryboot.txt"), slot_config(target)?.as_bytes())?;
     boot.finish()?;
-    note(&format!("install: slot {} has {}, ready to try", target.name(), m.version));
-    out(&format!("installed {} into slot {}", m.version, target.name()));
+    note(&format!(
+        "install: slot {} has {}, ready to try",
+        target.name(),
+        m.version
+    ));
+    out(&format!(
+        "installed {} into slot {}",
+        m.version,
+        target.name()
+    ));
     Ok(())
 }
 
@@ -875,7 +894,10 @@ fn set_tryboot_flag(on: bool) -> Result<()> {
     mailbox(0x0003_8064, u32::from(on))?;
     // Read it back: the reply alone doesn't prove the firmware took it.
     if (mailbox(0x0003_0064, 0)? & 1 != 0) != on {
-        return Err(format!("the firmware's tryboot flag didn't change to {}", u8::from(on)));
+        return Err(format!(
+            "the firmware's tryboot flag didn't change to {}",
+            u8::from(on)
+        ));
     }
     Ok(())
 }
@@ -885,7 +907,9 @@ fn set_tryboot_flag(on: bool) -> Result<()> {
 fn disarm_tryboot() -> String {
     match set_tryboot_flag(false) {
         Ok(()) => "tryboot flag cleared".into(),
-        Err(c) => format!("the tryboot flag may still be set ({c}), so the next reboot may try the slot"),
+        Err(c) => {
+            format!("the tryboot flag may still be set ({c}), so the next reboot may try the slot")
+        }
     }
 }
 
@@ -906,7 +930,10 @@ fn mailbox(tag: u32, value: u32) -> Result<u32> {
     // The whole message, and this tag's own reply (bit 31 of its code),
     // must both say the firmware handled it.
     if rc < 0 {
-        return Err(format!("mailbox tag {tag:#x}: {}", io::Error::last_os_error()));
+        return Err(format!(
+            "mailbox tag {tag:#x}: {}",
+            io::Error::last_os_error()
+        ));
     }
     if msg.0[1] != 0x8000_0000 || msg.0[4] & 0x8000_0000 == 0 || msg.0[4] & 0x7fff_ffff < 4 {
         return Err(format!(
@@ -921,8 +948,8 @@ fn try_boot() -> Result<()> {
     let running = running_slot()?;
     let (slot, version) = {
         let _boot = BootMount::open(false)?;
-        let slot = pending_slot()?
-            .ok_or("nothing to try: no /boot/tryboot.txt (run install first)")?;
+        let slot =
+            pending_slot()?.ok_or("nothing to try: no /boot/tryboot.txt (run install first)")?;
         if slot == running {
             return Err(format!(
                 "tryboot.txt selects the running slot {}",
@@ -931,14 +958,20 @@ fn try_boot() -> Result<()> {
         }
         (slot, slot_version(slot))
     };
-    note(&format!("try: slot {} ({version}): setting the tryboot flag and rebooting", slot.name()));
+    note(&format!(
+        "try: slot {} ({version}): setting the tryboot flag and rebooting",
+        slot.name()
+    ));
     // Any failure from here on (arming, its read-back, or the reboot
     // request) leaves the flag possibly set: clear it again. SIGTERM is held
     // off from before arming until the reboot is accepted or the flag is
     // cleared, so it can't end us with the flag set and no reboot coming.
     sigterm(libc::SIG_BLOCK);
     let result = set_tryboot_flag(true).and_then(|()| {
-        reboot_sigterm_held(Some(&format!("rebooting into slot {} ({version}) once", slot.name())))
+        reboot_sigterm_held(Some(&format!(
+            "rebooting into slot {} ({version}) once",
+            slot.name()
+        )))
     });
     let Err(e) = result else { return result };
     let disarmed = disarm_tryboot();
@@ -980,12 +1013,20 @@ fn commit() -> Result<()> {
     // after its rename may not have reached the card.
     boot.finish()?;
     if !already {
-        note(&format!("commit: slot {} ({})", running.name(), release_version()));
+        note(&format!(
+            "commit: slot {} ({})",
+            running.name(),
+            release_version()
+        ));
     }
     if already {
         out(&format!("slot {} is already committed", running.name()));
     } else {
-        out(&format!("committed slot {} ({})", running.name(), release_version()));
+        out(&format!(
+            "committed slot {} ({})",
+            running.name(),
+            release_version()
+        ));
     }
     Ok(())
 }
@@ -1007,8 +1048,14 @@ fn rollback() -> Result<()> {
         }
         committed
     };
-    note(&format!("rollback: rebooting into committed slot {}", committed.name()));
-    reboot(Some(&format!("rebooting into committed slot {}", committed.name())))
+    note(&format!(
+        "rollback: rebooting into committed slot {}",
+        committed.name()
+    ));
+    reboot(Some(&format!(
+        "rebooting into committed slot {}",
+        committed.name()
+    )))
 }
 
 /// Make the other slot the default and reboot into it: a manual switch, e.g.
@@ -1046,7 +1093,10 @@ fn switch() -> Result<()> {
     };
     let ack = format!("rebooting into slot {} ({version})", target.name());
     if committed == target {
-        note(&format!("switch: slot {} ({version}) is already the default; rebooting into it", target.name()));
+        note(&format!(
+            "switch: slot {} ({version}) is already the default; rebooting into it",
+            target.name()
+        ));
         return reboot(Some(&ack));
     }
     {
@@ -1062,10 +1112,16 @@ fn switch() -> Result<()> {
         write_replace(&boot_path("config.txt"), slot_config(target)?.as_bytes())?;
         drop_trial()?;
         boot.finish()?;
-        note(&format!("switch: slot {} ({version}) is now the default; rebooting", target.name()));
+        note(&format!(
+            "switch: slot {} ({version}) is now the default; rebooting",
+            target.name()
+        ));
     }
     reboot(Some(&ack)).map_err(|e| {
-        format!("slot {} is now the default, but the reboot failed ({e}); restart to use it", target.name())
+        format!(
+            "slot {} is now the default, but the reboot failed ({e}); restart to use it",
+            target.name()
+        )
     })
 }
 
@@ -1254,7 +1310,10 @@ fn guard(secs: u64) -> Result<()> {
     };
     // Nothing is written to the boot partition: the reset alone boots
     // config.txt's slot (see rollback).
-    landed(say(&format!("slot {} was not committed{why}; rebooting", running.name())));
+    landed(say(&format!(
+        "slot {} was not committed{why}; rebooting",
+        running.name()
+    )));
     match held {
         Ok(_lock) => {
             // reboot() returns only when init couldn't be asked; park anyway.
