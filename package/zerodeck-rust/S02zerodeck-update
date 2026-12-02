@@ -1,11 +1,8 @@
 #!/bin/sh
-# After a tryboot into a new slot, reboot back to the committed slot unless
-# the new one is committed in time (zerodeck-update commit).
-#
-# Every boot also appends a record to /data/log/boot.log: the slot that
-# booted, the one config.txt selects, the tryboot flag, and the initramfs's
-# own log lines (from the kernel log, since the initramfs no longer writes
-# the boot partition on a normal boot). The guard and every slot-changing
+# Every boot appends a record to /data/log/boot.log: the slot that booted,
+# the one config.txt selects, the tryboot flag, and the initramfs's own log
+# lines (from the kernel log; the initramfs never writes the boot
+# partition). The trial guard (S00guard) and every slot-changing
 # zerodeck-update command add their own lines (opening the log by name each
 # time). Past 256 KiB it is renamed to boot.log.1 (the previous one is
 # dropped): a rename, not a copy, so a line another writer is appending at
@@ -15,13 +12,9 @@ LOG=/data/log/boot.log
 
 case "$1" in
 start)
-	# The guard first, always and at once: a trial boot must never lose its
-	# fallback to anything here. It writes its lines by name from detached
-	# threads, so neither the record below nor a stalled /data holds it up.
-	/usr/bin/zerodeck-update guard 300 > /dev/null 2>&1 < /dev/null &
-	# Then the record, in the background and in a subshell (a failed
-	# redirection may end the shell it runs in); skipped if /data can't be
-	# written.
+	# In the background, so nothing waits on /data, and in a subshell (a
+	# failed redirection may end the shell it runs in); skipped if /data
+	# can't be written.
 	(
 		: >> "$LOG" || exit 0
 		[ "$(wc -c < "$LOG")" -gt 262144 ] && mv "$LOG" "$LOG.1"

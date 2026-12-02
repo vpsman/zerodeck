@@ -216,6 +216,12 @@ fn park_until_reset() -> ! {
         std::thread::sleep(Duration::from_secs(1));
     }
     let (tx, rx) = std::sync::mpsc::channel();
+    let tx2 = tx.clone();
+    let _ = std::thread::Builder::new().spawn(move || {
+        note("init did not act on the reboot request in 120 s; rebooting directly");
+        let _ = tx2.send(());
+    });
+    let _ = rx.recv_timeout(Duration::from_secs(2));
     let _ = std::thread::Builder::new().spawn(move || {
         unsafe { libc::sync() };
         let _ = tx.send(());
@@ -1187,35 +1193,41 @@ fn guard(secs: u64) -> Result<()> {
     ));
     std::thread::sleep(Duration::from_secs(secs));
     let held = lock(None);
+    // Fails closed: whatever goes wrong from here, it reboots (parking
+    // falls back to rebooting directly), which boots config.txt's slot.
+    let request = |why: &str| -> ! {
+        if let Err(e) = ask_init_to_reboot() {
+            landed(say(&format!("{e} ({why})")));
+        }
+        park_until_reset()
+    };
     if held.is_err() && Path::new(REBOOTING).exists() {
         // Another command has already asked for a reboot.
         landed(say("a reboot is already in progress"));
-        ask_init_to_reboot()?;
-        park_until_reset()
+        request("a reboot is already in progress");
     }
-    if held.is_ok() {
-        match committed() {
-            Ok(c) if c == running => {
-                // Not rebooting: let other commands in, then let the line land.
-                drop(held);
-                landed(say(&format!("slot {} was committed", running.name())));
-                return Ok(());
-            }
-            Ok(_) => {}
-            Err(e) => {
-                say(&e);
-            }
+    // Why it reboots goes in the one line it waits for.
+    let why = match (&held, held.as_ref().ok().map(|_| committed())) {
+        (_, Some(Ok(c))) if c == running => {
+            // Not rebooting: let other commands in, then let the line land.
+            drop(held);
+            landed(say(&format!("slot {} was committed", running.name())));
+            return Ok(());
         }
-    }
+        (_, Some(Ok(_))) => String::new(),
+        (_, Some(Err(e))) => format!(" (can't read config.txt: {e})"),
+        (Err(e), None) => format!(" (no lock: {e})"),
+        (Ok(_), None) => unreachable!(),
+    };
     // Nothing is written to the boot partition: the reset alone boots
     // config.txt's slot (see rollback).
-    landed(say(&format!("slot {} was not committed; rebooting", running.name())));
+    landed(say(&format!("slot {} was not committed{why}; rebooting", running.name())));
     match held {
-        Ok(_lock) => reboot(None),
-        Err(_) => {
-            ask_init_to_reboot()?;
-            park_until_reset()
+        Ok(_lock) => {
+            let e = reboot(None).unwrap_err();
+            request(&e)
         }
+        Err(_) => request("rebooting"),
     }
 }
 
