@@ -16,7 +16,7 @@ impl Default for Settings {
         Self {
             model: Value::Null,
             workspace: json!({"type":"root"}),
-            runtime: "approval-required".into(),
+            runtime: commands::DEFAULT_RUNTIME_MODE.into(),
             interaction: "default".into(),
             config: Value::Null,
             refs: vec![],
@@ -190,7 +190,7 @@ impl App {
         self.settings.config = config;
         self.settings_menu();
     }
-    fn settings_menu(&mut self) {
+    pub(super) fn settings_menu(&mut self) {
         let s = &self.settings;
         let mut rows = vec![choice("Model", string(&s.model["model"]), Pick::Models)];
         if let Some((_, m)) = models(&s.config).find(|(p, m)| {
@@ -274,21 +274,23 @@ impl App {
         self.call((commands::DISPATCH, p), Action::SettingSaved);
     }
     pub(super) fn save_workspace(&mut self, path: Value, branch: &str) {
+        let mut workspace = if path.is_null() {
+            json!({"type":"root"})
+        } else {
+            json!({"type":"existing_worktree","worktreePath":path})
+        };
+        if !branch.is_empty() {
+            workspace["branch"] = branch.into();
+        }
         if self.live() {
             self.dispatch_setting(
                 "thread.metadata.update",
                 json!({"worktreePath":path,"branch":(!branch.is_empty()).then_some(branch),"expectedWorktreePath":self.settings.workspace["worktreePath"],"expectedBranch":self.settings.workspace["branch"]}),
             );
+            self.settings.workspace = workspace;
         } else {
             self.settings.switch_on_launch = None;
-            self.settings.workspace = if path.is_null() {
-                json!({"type":"root"})
-            } else {
-                json!({"type":"existing_worktree","worktreePath":path})
-            };
-            if !branch.is_empty() {
-                self.settings.workspace["branch"] = branch.into();
-            }
+            self.settings.workspace = workspace;
             self.settings_menu();
         }
     }
@@ -299,7 +301,8 @@ impl App {
             } else {
                 "provider.switch"
             };
-            self.dispatch_setting(kind, json!({"modelSelection":m}));
+            self.dispatch_setting(kind, json!({"modelSelection":m.clone()}));
+            self.settings.model = m;
         } else {
             self.settings.model = m;
             self.settings_menu();
@@ -433,12 +436,13 @@ impl App {
                             json!({"interactionMode":mode}),
                         );
                     }
+                }
+                if runtime {
+                    self.settings.runtime = mode;
                 } else {
-                    if runtime {
-                        self.settings.runtime = mode;
-                    } else {
-                        self.settings.interaction = mode;
-                    }
+                    self.settings.interaction = mode;
+                }
+                if !self.live() {
                     self.settings_menu();
                 }
             }

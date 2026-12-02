@@ -315,8 +315,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if text.trim().is_empty() {
                 return Err("enter a first message".into());
             }
-            let (thread_id, (method, payload)) =
-                commands::launch_thread(&project, &text, Some(model), "approval-required");
+            let (thread_id, (method, payload)) = commands::launch_thread(
+                &project,
+                &text,
+                Some(model),
+                commands::DEFAULT_RUNTIME_MODE,
+            );
             reply(&session, &events, method, payload)?;
             println!("{thread_id}");
             Ok(())

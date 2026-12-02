@@ -23,7 +23,7 @@ F/Z/X/C act as Up/Left/Down/Right in lists and approvals. They type letters in
 text fields and the thread composer. Esc goes back one screen. Brightness,
 volume, mute and the desk's dim and blank timeouts work inside CodeDeck.
 
-Thread settings include the model, its provider-specific options, permissions and interaction mode. For a Git project, open Workspace and branch to select a checkout, switch branches, or create a worktree from a base branch. Settings in an existing thread apply on the server when selected.
+Thread settings include the model, its provider-specific options, permissions and interaction mode. For a Git project, open Workspace and branch to select a checkout, switch branches, or create a worktree from a base branch. New threads start in Auto permissions. Settings in an existing thread apply on the server when selected.
 
 In either composer, hold Fn+Enter to dictate using the default microphone. Release to finish transcription on the selected environment. Left/Right move the cursor. Edit the result before pressing Enter. Run `codedeck --host NAME voice-status` to check the transcription model and configured cloud providers. Streaming dictation uses the local model on that environment.
 
