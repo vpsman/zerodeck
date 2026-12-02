@@ -57,11 +57,8 @@ cp -r "${SLOT}/." "${BOOT}/a/"
 sed -i 's|@ROOT@|/dev/mmcblk0p2|' "${BOOT}/a/cmdline.txt"
 cp "${BUNDLE}/manifest" "${BOOT}/a/manifest"
 # Slot a is the committed slot from the start (zerodeck-update switch only
-# selects committed slots). logs/ is where test images' initramfs saves a
-# failed boot's diagnostics; it exists up front so that never adds a root
-# directory entry next to config.txt.
+# selects committed slots).
 : > "${BOOT}/a/committed"
-mkdir -p "${BOOT}/logs"
 { cat "${FW}/config.txt"; printf '\n[all]\nos_prefix=a/\n'; } > "${BOOT}/config.txt"
 
 GENIMAGE_CFG="${BINARIES_DIR}/genimage.cfg"

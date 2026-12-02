@@ -169,17 +169,31 @@ fn lock(wait: Option<Duration>) -> Result<File> {
 fn reboot(ack: Option<&str>) -> Result<()> {
     // Best effort: a full /run must never stop a reboot.
     let marked = File::create(REBOOTING).is_ok();
+    // Shutdown's SIGTERM waits until the acknowledgement is out, so a caller
+    // always hears that the reboot was accepted.
+    sigterm(libc::SIG_BLOCK);
     if let Err(e) = run("reboot", &[]) {
         if marked {
             let _ = fs::remove_file(REBOOTING);
         }
+        sigterm(libc::SIG_UNBLOCK);
         return Err(e);
     }
     if let Some(ack) = ack {
         out(ack);
     }
+    sigterm(libc::SIG_UNBLOCK);
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+fn sigterm(how: libc::c_int) {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigprocmask(how, &set, std::ptr::null_mut());
     }
 }
 
@@ -510,9 +524,7 @@ fn install() -> Result<()> {
     note(&format!("install: replacing slot {}", target.name()));
     // The target slot stops being bootable (or switchable to) before its
     // root is overwritten: drop its pending trial, its committed mark (first,
-    // so a partial removal can't leave it) and its files, durably. Test
-    // images' initramfs logs failed boots into logs/; make it now, while
-    // writing the root directory is expected, not during a failing boot.
+    // so a partial removal can't leave it) and its files, durably.
     drop_trial()?;
     let slot_dir = boot_path(target.name());
     match fs::remove_file(good_path(target)) {
@@ -521,7 +533,6 @@ fn install() -> Result<()> {
         Err(e) => return Err(format!("{}: {e}", good_path(target).display())),
     }
     remove_tree(&slot_dir)?;
-    fs::create_dir_all(boot_path("logs")).map_err(err("/boot/logs"))?;
     boot.persist()?;
     // Fill the slot's directory in place. Until tryboot.txt names it (last)
     // nothing boots it, and without its committed mark `switch` refuses it,
@@ -547,7 +558,11 @@ fn install() -> Result<()> {
             reader
                 .read_to_string(&entry, &mut text)
                 .map_err(err("manifest"))?;
-            manifest = Some((Manifest::parse(&text)?, text));
+            let m = Manifest::parse(&text)?;
+            if !m.files.contains_key("boot/cmdline.txt") {
+                return Err("bundle has no boot/cmdline.txt".into());
+            }
+            manifest = Some((m, text));
             continue;
         }
         let (m, _) = manifest
@@ -597,11 +612,23 @@ fn install() -> Result<()> {
             if rel.contains("..") || rel.starts_with('/') {
                 return Err(format!("unsafe path {name}"));
             }
+            // The updater's own files in a slot are never the bundle's to
+            // supply (FAT names ignore case).
+            let lower = rel.to_ascii_lowercase();
+            if [GOOD, "manifest", "cmdline.txt"].contains(&lower.as_str()) {
+                return Err(format!("bundle may not supply {name}"));
+            }
             let path = slot_dir.join(rel);
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir).map_err(err(dir.display()))?;
             }
-            let mut out = File::create(&path).map_err(err(path.display()))?;
+            // New files only: a repeated entry must fail, not truncate a
+            // file already on the card.
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(err(path.display()))?;
             let got = reader.copy(&entry, |r| copy_hashed(r, &mut out, size))?;
             out.sync_all().map_err(err(path.display()))?;
             got
@@ -722,25 +749,39 @@ fn device_size(dev: &str) -> Result<u64> {
 /// Set the firmware's one-shot tryboot flag through the VideoCore mailbox,
 /// so an ordinary (clean) reboot then loads tryboot.txt.
 fn set_tryboot_flag(on: bool) -> Result<()> {
+    mailbox(0x0003_8064, u32::from(on))?;
+    // Read it back: the reply alone doesn't prove the firmware took it.
+    if (mailbox(0x0003_0064, 0)? & 1 != 0) != on {
+        return Err(format!("the firmware's tryboot flag didn't change to {}", u8::from(on)));
+    }
+    Ok(())
+}
+
+/// One VideoCore mailbox property call (`SET_REBOOT_FLAGS` 0x38064 or
+/// `GET_REBOOT_FLAGS` 0x30064) with one 32-bit value; returns the value
+/// the firmware sends back.
+fn mailbox(tag: u32, value: u32) -> Result<u32> {
     const IOCTL_MBOX_PROPERTY: libc::c_ulong = 0xC008_6400; // _IOWR(100, 0, char *)
-    const SET_REBOOT_FLAGS: u32 = 0x0003_8064;
     #[repr(C, align(16))]
     struct Msg([u32; 7]);
-    let mut msg = Msg([7 * 4, 0, SET_REBOOT_FLAGS, 4, 0, u32::from(on), 0]);
+    let mut msg = Msg([7 * 4, 0, tag, 4, 0, value, 0]);
     let f = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/vcio")
         .map_err(err("/dev/vcio"))?;
     let rc = unsafe { libc::ioctl(f.as_raw_fd(), IOCTL_MBOX_PROPERTY as _, msg.0.as_mut_ptr()) };
-    if rc < 0 || msg.0[1] != 0x8000_0000 {
+    // The whole message, and this tag's own reply (bit 31 of its code),
+    // must both say the firmware handled it.
+    if rc < 0 || msg.0[1] != 0x8000_0000 || msg.0[4] & 0x8000_0000 == 0 {
         return Err(format!(
-            "firmware refused SET_REBOOT_FLAGS (rc {rc}, status {:#x}): {}",
+            "firmware refused mailbox tag {tag:#x} (rc {rc}, status {:#x}, tag {:#x}): {}",
             msg.0[1],
+            msg.0[4],
             io::Error::last_os_error()
         ));
     }
-    Ok(())
+    Ok(msg.0[5])
 }
 
 fn try_boot() -> Result<()> {
@@ -765,11 +806,17 @@ fn try_boot() -> Result<()> {
     let rebooted = reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())));
     // Only reached if the reboot couldn't be requested: disarm the flag, so
     // some later, unrelated reboot doesn't start the trial.
-    let _ = set_tryboot_flag(false);
+    let cleared = set_tryboot_flag(false);
     if let Err(e) = &rebooted {
-        note(&format!("try: {e}; tryboot flag cleared"));
+        match &cleared {
+            Ok(()) => note(&format!("try: {e}; tryboot flag cleared")),
+            Err(c) => note(&format!("try: {e}; tryboot flag still set ({c})")),
+        }
     }
-    rebooted
+    rebooted.map_err(|e| match cleared {
+        Ok(()) => e,
+        Err(c) => format!("{e}; and the tryboot flag is still set ({c}), so the next reboot tries the slot"),
+    })
 }
 
 fn commit() -> Result<()> {
@@ -1082,6 +1129,9 @@ fn main() -> ExitCode {
     // A command that changes the boot partition runs to completion: a
     // dropped terminal or Ctrl-C mustn't stop it part way (shutdown's
     // SIGTERM still does, which is what a reboot needs).
+    // A parent (the desk) may have SIGTERM blocked; shutdown must be able to
+    // end us.
+    sigterm(libc::SIG_UNBLOCK);
     if !matches!(args.first(), Some(&"status") | None) {
         unsafe {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);

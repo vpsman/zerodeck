@@ -22,38 +22,19 @@ log() {
 
 # A failed boot (the unlock screen exits, or a trial isn't unlocked in
 # time) resets the device. /tmp/failing is the one claim on how this boot
-# ends: the first failure to take it saves the diagnostics and resets, and
-# anything else waits for that reset. A successful unlock takes the same
-# claim (see below), so the trial timeout and an unlock can't both win.
+# ends: the first failure to take it resets, and anything else waits for
+# that reset. A successful unlock takes the same claim (see below), so the
+# trial timeout and an unlock can't both win.
 #
-# Test images save the diagnostics to the boot partition's logs/ first,
-# since nothing else survives the reset. Normal boots never write the boot
-# partition: it holds config.txt, which picks the slot, and a power cut
-# during a write can tear the sectors around it. (A normal boot's
-# initramfs lines stay in the kernel log; S02zerodeck-update keeps them,
-# with the slot state, in /data/log/boot.log.) logs/ is made by
-# zerodeck-update install, so a failed boot never writes the root
-# directory that holds config.txt; without it, nothing is saved, and the
-# partition is only ever mounted read-only. The card's write cache is
-# flushed after unmounting (umount alone doesn't).
+# The initramfs never writes the boot partition, not even to save a failed
+# boot's diagnostics: it holds config.txt, which picks the slot, and any
+# write (even a read-write mount, which marks the FAT dirty in its first
+# sector) risks it if the power goes. The kernel log has the initramfs's
+# lines; S02zerodeck-update keeps a normal boot's in /data/log/boot.log,
+# and a test image can be reached over the network while it waits.
 fail() {
 	log "failed: $*"
 	mkdir /tmp/failing 2>/dev/null || while :; do sleep 60; done
-	if [ -e /etc/zerodeck-test-image ] && [ -e /dev/mmcblk0p1 ] &&
-		mkdir -p /mnt/boot && mount -t vfat -o ro /dev/mmcblk0p1 /mnt/boot 2>/dev/null; then
-		if [ -d /mnt/boot/logs ] && mount -o remount,rw /mnt/boot 2>/dev/null; then
-			{
-				cat /tmp/initramfs.log
-				echo "--- zerodeck-unlock"; cat /tmp/unlock.log 2>/dev/null
-				echo "--- addresses"; ip -4 -o addr 2>/dev/null
-				echo "--- listening"; netstat -ltn 2>/dev/null
-				echo "--- kernel"; dmesg | grep -v -e "Mode Mismatch" -e "FAT-fs (mmcblk0p1)" | tail -n 60
-			} > /mnt/boot/logs/initramfs-last.log 2>&1
-			cat /tmp/initramfs.log >> /mnt/boot/logs/initramfs.log
-		fi
-		umount /mnt/boot
-		dd if=/dev/null of=/dev/mmcblk0p1 count=0 conv=notrunc,fsync 2>/dev/null
-	fi
 	sleep 5
 	reboot -f
 }

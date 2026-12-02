@@ -78,8 +78,8 @@ fn slots() -> io::Result<Slots> {
 /// Boot the other slot from now on; `zerodeck-update` reboots the device.
 /// It is never killed: a switch that has started changing the boot
 /// partition must finish. It prints "rebooting ..." only once the switch
-/// is on the card and the reboot is next, then doesn't return; anything
-/// else ends with it exiting and an error on stderr (to a file, so the
+/// is on the card and init has accepted the reboot, then doesn't return;
+/// anything else ends with it exiting and an error on stderr (to a file, so the
 /// child never writes to a closed pipe; in /run, which only root can write,
 /// since the desk runs as root and /tmp would let anyone plant a symlink).
 pub fn switch_slot() -> io::Result<()> {
@@ -98,17 +98,17 @@ pub fn switch_slot() -> io::Result<()> {
     if line.starts_with("rebooting") {
         return Ok(());
     }
+    // No acknowledgement means no reboot was accepted (zerodeck-update holds
+    // off shutdown's SIGTERM until it has printed it).
     let status = child.wait()?;
-    // Killed by a signal before printing: shutdown got to it first, so the
-    // reboot is already under way.
-    if std::os::unix::process::ExitStatusExt::signal(&status).is_some() {
-        return Ok(());
-    }
     let msg = fs::read_to_string(errors).unwrap_or_default();
-    Err(io::Error::other(if status.success() {
+    let msg = msg.trim().trim_start_matches("zerodeck-update: ");
+    Err(io::Error::other(if !msg.is_empty() {
+        msg.to_string()
+    } else if status.success() {
         "The switch didn't restart the device".to_string()
     } else {
-        msg.trim().trim_start_matches("zerodeck-update: ").to_string()
+        format!("The switch failed ({status})")
     }))
 }
 pub fn ip() -> String {
