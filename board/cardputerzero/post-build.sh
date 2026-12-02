@@ -73,18 +73,18 @@ fi
 # An image without them can't be logged into over SSH, and installing one
 # as an update locks the owner out, so finding none is an error unless
 # asked for: ZERODECK_LOCAL=none (implied in CI) builds the locked image.
-if [ -z "${ZERODECK_LOCAL}" ]; then
-	for dir in "$(dirname "$0")/../../local" "${HOME}/.config/zerodeck/local"; do
+if [ -z "${ZERODECK_LOCAL:-}" ]; then
+	for dir in "$(dirname "$0")/../../local" "${HOME:-}/.config/zerodeck/local"; do
 		if [ -d "${dir}" ]; then
 			ZERODECK_LOCAL="${dir}"
 			break
 		fi
 	done
 fi
-if [ -z "${ZERODECK_LOCAL}" ] && [ "${CI}" = true ]; then
+if [ -z "${ZERODECK_LOCAL:-}" ] && [ "${CI:-}" = true ]; then
 	ZERODECK_LOCAL=none
 fi
-if [ -z "${ZERODECK_LOCAL}" ]; then
+if [ -z "${ZERODECK_LOCAL:-}" ]; then
 	echo "post-build: no private inputs (local/ or ~/.config/zerodeck/local);" >&2
 	echo "post-build: set ZERODECK_LOCAL=none to build an image with locked accounts" >&2
 	exit 1
