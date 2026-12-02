@@ -255,7 +255,9 @@ fn out(msg: &str) {
 
 /// Append a line to the boot record (/data/log/boot.log, see
 /// S02zerodeck-update), so a slot change can be traced. Best effort; never
-/// fails or panics.
+/// fails or panics, and waits at most 2 s: the write happens on its own
+/// thread, so a stalled /data never holds up a command (or the command
+/// lock, which the guard needs to roll a trial back).
 fn note(msg: &str) {
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     let now = unsafe { libc::time(std::ptr::null_mut()) };
@@ -269,16 +271,23 @@ fn note(msg: &str) {
         t.tm_min,
         t.tm_sec
     );
-    // The guard can run before S01data has made /data/log (a fresh card);
-    // "already exists" is the usual, ignored, outcome.
-    if let Some(dir) = Path::new(BOOT_LOG).parent() {
-        let _ = std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o750)
-            .create(dir);
-    }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(BOOT_LOG) {
-        // Synced, so a power cut right after a slot change still leaves the
-        // line that explains the next boot.
-        let _ = f.write_all(line.as_bytes()).and_then(|()| f.sync_data());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().spawn(move || {
+        // The guard can run before S01data has made /data/log (a fresh
+        // card); "already exists" is the usual, ignored, outcome.
+        if let Some(dir) = Path::new(BOOT_LOG).parent() {
+            let _ = std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o750)
+                .create(dir);
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(BOOT_LOG) {
+            // Synced, so a power cut right after a slot change still leaves
+            // the line that explains the next boot.
+            let _ = f.write_all(line.as_bytes()).and_then(|()| f.sync_data());
+        }
+        let _ = tx.send(());
+    });
+    if started.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
     }
 }
 

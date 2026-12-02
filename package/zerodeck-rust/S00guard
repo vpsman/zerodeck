@@ -4,7 +4,7 @@
 # of all the init scripts (S00guard sorts before S00rtc), so a trial slot
 # that hangs in any later one still falls back. The guard writes its own
 # lines to /data/log/boot.log by name, from detached threads, so nothing it
-# needs depends on /data. Its first line comes before S00rtc sets the
+# needs depends on /data. Its first line usually comes before S00rtc sets the
 # clock, so it is stamped around 1970-01-01 (its timers are monotonic).
 
 case "$1" in
