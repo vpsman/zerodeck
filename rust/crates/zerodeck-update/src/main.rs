@@ -215,8 +215,8 @@ fn park_until_reset() -> ! {
     while std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_secs(1));
     }
-    // Each step bounded, on its own channel: a slow log write can't cut the
-    // sync short.
+    // The log line and the sync are each bounded separately: a slow log
+    // write can't cut the sync short.
     note("init did not act on the reboot request in 120 s; rebooting directly");
     let (tx, rx) = std::sync::mpsc::channel();
     if spawn_quiet(move || {
@@ -271,7 +271,7 @@ fn out(msg: &str) {
 /// fails or panics, and waits at most 2 s: the write happens on its own
 /// thread, so a stalled /data never holds up a command (or the command
 /// lock, which the guard needs to roll a trial back). A write that times
-/// out may still finish after the command has printed its result.
+/// out may finish late, or be lost when the command exits.
 fn note(msg: &str) {
     if let Some(rx) = note_async(msg) {
         let _ = rx.recv_timeout(Duration::from_secs(2));
@@ -281,20 +281,23 @@ fn note(msg: &str) {
 /// `note` without the wait: starts the write and returns a receiver that
 /// hears when it is done (None if no thread could be started).
 fn note_async(msg: &str) -> Option<std::sync::mpsc::Receiver<()>> {
-    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    // Only the clock is read here; converting it (glibc may look for
+    // /etc/localtime on the card) happens on the worker, like the write.
     let now = unsafe { libc::time(std::ptr::null_mut()) };
-    unsafe { libc::gmtime_r(&now, &mut t) };
-    let line = format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z zerodeck-update {msg}\n",
-        t.tm_year + 1900,
-        t.tm_mon + 1,
-        t.tm_mday,
-        t.tm_hour,
-        t.tm_min,
-        t.tm_sec
-    );
+    let msg = msg.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     let started = spawn_quiet(move || {
+        let mut t: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::gmtime_r(&now, &mut t) };
+        let line = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z zerodeck-update {msg}\n",
+            t.tm_year + 1900,
+            t.tm_mon + 1,
+            t.tm_mday,
+            t.tm_hour,
+            t.tm_min,
+            t.tm_sec
+        );
         // The guard can run before S01data has made /data/log (a fresh
         // card); "already exists" is the usual, ignored, outcome.
         if let Some(dir) = Path::new(BOOT_LOG).parent() {
