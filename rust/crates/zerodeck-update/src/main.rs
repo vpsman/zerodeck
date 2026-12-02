@@ -215,35 +215,48 @@ fn park_until_reset() -> ! {
     while std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_secs(1));
     }
-    // Each step on its own channel, waited for only if its thread started,
-    // and each bounded: a slow log write can't cut the sync short.
-    let bounded = |secs: u64, work: Box<dyn FnOnce() + Send>| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new().spawn(move || {
-            work();
-            let _ = tx.send(());
-        });
-        if started.is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(secs));
-        }
-    };
-    bounded(
-        2,
-        Box::new(|| note("init did not act on the reboot request in 120 s; rebooting directly")),
-    );
-    bounded(10, Box::new(|| unsafe { libc::sync() }));
+    // Each step bounded, on its own channel: a slow log write can't cut the
+    // sync short.
+    note("init did not act on the reboot request in 120 s; rebooting directly");
+    let (tx, rx) = std::sync::mpsc::channel();
+    if spawn_quiet(move || {
+        unsafe { libc::sync() };
+        let _ = tx.send(());
+    }) {
+        let _ = rx.recv_timeout(Duration::from_secs(10));
+    }
     unsafe { libc::reboot(libc::RB_AUTOBOOT) };
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
 }
 
+/// Block or unblock SIGTERM in the calling (main) thread. Every other
+/// thread is started by `spawn_quiet` with SIGTERM blocked for good, so
+/// this decides alone when the process can be ended by it: Linux hands a
+/// process-wide signal to any thread that doesn't block it.
 fn sigterm(how: libc::c_int) {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigprocmask(how, &set, std::ptr::null_mut());
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut());
+    }
+}
+
+/// Start a helper thread with SIGTERM blocked (it inherits the mask at
+/// creation; the caller's own mask is restored right after). Returns
+/// whether it started; never panics.
+fn spawn_quiet(work: impl FnOnce() + Send + 'static) -> bool {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+        let started = std::thread::Builder::new().spawn(work).is_ok();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        started
     }
 }
 
@@ -257,8 +270,17 @@ fn out(msg: &str) {
 /// S02zerodeck-update), so a slot change can be traced. Best effort; never
 /// fails or panics, and waits at most 2 s: the write happens on its own
 /// thread, so a stalled /data never holds up a command (or the command
-/// lock, which the guard needs to roll a trial back).
+/// lock, which the guard needs to roll a trial back). A write that times
+/// out may still finish after the command has printed its result.
 fn note(msg: &str) {
+    if let Some(rx) = note_async(msg) {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// `note` without the wait: starts the write and returns a receiver that
+/// hears when it is done (None if no thread could be started).
+fn note_async(msg: &str) -> Option<std::sync::mpsc::Receiver<()>> {
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     unsafe { libc::gmtime_r(&now, &mut t) };
@@ -272,7 +294,7 @@ fn note(msg: &str) {
         t.tm_sec
     );
     let (tx, rx) = std::sync::mpsc::channel();
-    let started = std::thread::Builder::new().spawn(move || {
+    let started = spawn_quiet(move || {
         // The guard can run before S01data has made /data/log (a fresh
         // card); "already exists" is the usual, ignored, outcome.
         if let Some(dir) = Path::new(BOOT_LOG).parent() {
@@ -286,9 +308,7 @@ fn note(msg: &str) {
         }
         let _ = tx.send(());
     });
-    if started.is_ok() {
-        let _ = rx.recv_timeout(Duration::from_secs(2));
-    }
+    started.then_some(rx)
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
@@ -1168,17 +1188,7 @@ fn guard(secs: u64) -> Result<()> {
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|b| b.trim().chars().take(8).collect::<String>())
         .unwrap_or_default();
-    let say = |msg: &str| -> Option<std::sync::mpsc::Receiver<()>> {
-        let line = format!("guard {boot}: {msg}");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .spawn(move || {
-                note(&line);
-                let _ = tx.send(());
-            })
-            .ok()
-            .map(|_| rx)
-    };
+    let say = |msg: &str| note_async(&format!("guard {boot}: {msg}"));
     let landed = |said: Option<std::sync::mpsc::Receiver<()>>| {
         if let Some(rx) = said {
             let _ = rx.recv_timeout(Duration::from_secs(2));
