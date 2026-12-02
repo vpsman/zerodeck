@@ -12,8 +12,8 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 mkdir -p /run /tmp /mnt /newroot
 
-# Test images log each step to initramfs.log on the boot partition, which
-# survives the reset that follows a failed boot.
+# Each step goes to the kernel log (S02zerodeck-update copies a normal
+# boot's lines into /data/log/boot.log) and to /tmp/initramfs.log.
 log() {
 	echo "initramfs: $*" > /dev/kmsg
 	read -r up _ < /proc/uptime
@@ -132,7 +132,7 @@ if [ -n "$trial" ]; then
 fi
 zerodeck-unlock 2> /tmp/unlock.log || fail "zerodeck-unlock exited $?"
 # Claim how this boot ends (see fail). If the trial timeout got there first,
-# it is saving diagnostics and resetting: wait for that.
+# it is resetting: wait for that.
 mkdir /tmp/failing 2>/dev/null || while :; do sleep 60; done
 : > /tmp/unlocked
 log "unlocked"

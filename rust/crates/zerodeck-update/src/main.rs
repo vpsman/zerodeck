@@ -431,6 +431,48 @@ fn write_replace(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 /// Write a file that must not exist yet (never truncates one).
+/// A bundle file's path inside its slot: plain names only (no ".", "..",
+/// empty parts, or the trailing dots and spaces FAT silently drops), and
+/// never one of the updater's own files at the slot's top level, in any
+/// case (FAT names ignore it).
+fn check_bundle_path(rel: &str) -> Result<()> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.ends_with('.') || p.ends_with(' '))
+    {
+        return Err("unsafe path".into());
+    }
+    if [GOOD, "manifest", "cmdline.txt"].contains(&parts[0].to_ascii_lowercase().as_str()) {
+        return Err("the updater's own file".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn bundle_paths_cannot_reach_the_updaters_files() {
+    for ok in ["Image", "overlays/act-led.dtbo", "config.txt", "a.b/c"] {
+        assert!(check_bundle_path(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "committed",
+        "COMMITTED",
+        "committed.",
+        "committed ",
+        "./committed",
+        "committed/x",
+        "Committed./x",
+        "manifest",
+        "CmdLine.txt",
+        "x/../committed",
+        "/committed",
+        "x//y",
+        "",
+    ] {
+        assert!(check_bundle_path(bad).is_err(), "{bad}");
+    }
+}
+
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
@@ -612,12 +654,7 @@ fn install() -> Result<()> {
             if rel.contains("..") || rel.starts_with('/') {
                 return Err(format!("unsafe path {name}"));
             }
-            // The updater's own files in a slot are never the bundle's to
-            // supply (FAT names ignore case).
-            let lower = rel.to_ascii_lowercase();
-            if [GOOD, "manifest", "cmdline.txt"].contains(&lower.as_str()) {
-                return Err(format!("bundle may not supply {name}"));
-            }
+            check_bundle_path(rel).map_err(|e| format!("{name}: {e}"))?;
             let path = slot_dir.join(rel);
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir).map_err(err(dir.display()))?;
@@ -757,6 +794,15 @@ fn set_tryboot_flag(on: bool) -> Result<()> {
     Ok(())
 }
 
+/// Clear the tryboot flag after a `try` that won't reboot, so a later,
+/// unrelated reboot doesn't start the trial; says how that went.
+fn disarm_tryboot() -> String {
+    match set_tryboot_flag(false) {
+        Ok(()) => "tryboot flag cleared".into(),
+        Err(c) => format!("the tryboot flag may still be set ({c}), so the next reboot may try the slot"),
+    }
+}
+
 /// One VideoCore mailbox property call (`SET_REBOOT_FLAGS` 0x38064 or
 /// `GET_REBOOT_FLAGS` 0x30064) with one 32-bit value; returns the value
 /// the firmware sends back.
@@ -773,12 +819,13 @@ fn mailbox(tag: u32, value: u32) -> Result<u32> {
     let rc = unsafe { libc::ioctl(f.as_raw_fd(), IOCTL_MBOX_PROPERTY as _, msg.0.as_mut_ptr()) };
     // The whole message, and this tag's own reply (bit 31 of its code),
     // must both say the firmware handled it.
-    if rc < 0 || msg.0[1] != 0x8000_0000 || msg.0[4] & 0x8000_0000 == 0 {
+    if rc < 0 {
+        return Err(format!("mailbox tag {tag:#x}: {}", io::Error::last_os_error()));
+    }
+    if msg.0[1] != 0x8000_0000 || msg.0[4] & 0x8000_0000 == 0 || msg.0[4] & 0x7fff_ffff < 4 {
         return Err(format!(
-            "firmware refused mailbox tag {tag:#x} (rc {rc}, status {:#x}, tag {:#x}): {}",
-            msg.0[1],
-            msg.0[4],
-            io::Error::last_os_error()
+            "firmware refused mailbox tag {tag:#x} (status {:#x}, tag {:#x})",
+            msg.0[1], msg.0[4]
         ));
     }
     Ok(msg.0[5])
@@ -799,24 +846,15 @@ fn try_boot() -> Result<()> {
         (slot, slot_version(slot))
     };
     note(&format!("try: slot {} ({version}): setting the tryboot flag and rebooting", slot.name()));
-    if let Err(e) = set_tryboot_flag(true) {
-        note(&format!("try: {e}"));
-        return Err(e);
-    }
-    let rebooted = reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())));
-    // Only reached if the reboot couldn't be requested: disarm the flag, so
-    // some later, unrelated reboot doesn't start the trial.
-    let cleared = set_tryboot_flag(false);
-    if let Err(e) = &rebooted {
-        match &cleared {
-            Ok(()) => note(&format!("try: {e}; tryboot flag cleared")),
-            Err(c) => note(&format!("try: {e}; tryboot flag still set ({c})")),
-        }
-    }
-    rebooted.map_err(|e| match cleared {
-        Ok(()) => e,
-        Err(c) => format!("{e}; and the tryboot flag is still set ({c}), so the next reboot tries the slot"),
-    })
+    // Any failure from here on (arming, its read-back, or the reboot
+    // request) leaves the flag possibly set: clear it again.
+    let result = set_tryboot_flag(true).and_then(|()| {
+        reboot(Some(&format!("rebooting into slot {} ({version}) once", slot.name())))
+    });
+    let Err(e) = result else { return result };
+    let disarmed = disarm_tryboot();
+    note(&format!("try: {e}; {disarmed}"));
+    Err(format!("{e}; {disarmed}"))
 }
 
 fn commit() -> Result<()> {
@@ -863,8 +901,12 @@ fn commit() -> Result<()> {
 
 fn rollback() -> Result<()> {
     let running = running_slot()?;
+    // Read-only: an ordinary reboot boots config.txt's slot, and the
+    // firmware reads tryboot.txt only when `try` sets its flag, so the spent
+    // trial file is left (install or commit clears it) rather than writing
+    // the boot partition while a failed trial is running.
     let committed = {
-        let boot = BootMount::open(true)?;
+        let _boot = BootMount::open(false)?;
         let committed = committed_slot()?;
         if committed == running {
             return Err(format!(
@@ -872,8 +914,6 @@ fn rollback() -> Result<()> {
                 running.name()
             ));
         }
-        drop_trial()?;
-        boot.finish()?;
         committed
     };
     note(&format!("rollback: rebooting into committed slot {}", committed.name()));
@@ -984,15 +1024,15 @@ fn mark_good(slot: Slot) -> Result<()> {
 }
 
 fn is_good(slot: Slot) -> Result<bool> {
-    match fs::metadata(good_path(slot)) {
-        Ok(_) => Ok(true),
+    match fs::symlink_metadata(good_path(slot)) {
+        Ok(m) => Ok(m.is_file()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{}: {e}", good_path(slot).display())),
     }
 }
 
-/// A failed trial: remove tryboot.txt so a later `try` cannot boot it again.
-/// The boot partition must be mounted read-write.
+/// Remove tryboot.txt (install, commit and switch do, as part of their own
+/// writes). The boot partition must be mounted read-write.
 /// The file stays open until its removal is on the card, so its clusters
 /// aren't freed (and reusable) while the card may still list it.
 fn drop_trial() -> Result<()> {
@@ -1084,20 +1124,9 @@ fn guard(secs: u64) -> Result<()> {
             Err(e) => say(&e),
         }
     }
+    // Nothing is written to the boot partition: the reset alone boots
+    // config.txt's slot (see rollback).
     say(&format!("slot {} was not committed; rebooting", running.name()));
-    // Clear the spent trial only while holding the lock; the reset alone
-    // already boots config.txt's slot.
-    match &held {
-        Ok(_) => match BootMount::open(true) {
-            Ok(boot) => {
-                if let Err(e) = drop_trial().and_then(|()| boot.finish()) {
-                    say(&format!("clearing the trial: {e}"));
-                }
-            }
-            Err(e) => say(&format!("clearing the trial: {e}")),
-        },
-        Err(e) => say(&format!("no lock ({e}); not clearing the trial")),
-    }
     match held {
         Ok(_lock) => reboot(None),
         Err(_) => run("reboot", &[]),
@@ -1129,8 +1158,8 @@ fn main() -> ExitCode {
     // A command that changes the boot partition runs to completion: a
     // dropped terminal or Ctrl-C mustn't stop it part way (shutdown's
     // SIGTERM still does, which is what a reboot needs).
-    // A parent (the desk) may have SIGTERM blocked; shutdown must be able to
-    // end us.
+    // A parent that isn't Rust (Command clears the mask) may have SIGTERM
+    // blocked; shutdown must be able to end us.
     sigterm(libc::SIG_UNBLOCK);
     if !matches!(args.first(), Some(&"status") | None) {
         unsafe {
