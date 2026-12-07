@@ -60,7 +60,7 @@ The standalone client accepts the same options for one session, for example
 | `--swap-alt-meta` | Exchange Alt and Meta on the host. Default off. |
 | `--stats` | Show received and decoded fps, frame drops per interval, received video Mbps, decode latency and available RTT on the LCD and in the stream log. The log also records RTT deviation, host processing, queue depth, assembly-to-decoder time, LCD copy and HDMI presentation timing. Default off. |
 
-Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI” and the host name. Optional stats update once a second. The LCD follows the desk dim and blank timers. While video goes to an HDMI monitor, the idle auto-lock and sleep timers wait, so the stream, Wi-Fi and the VPN stay up; Ctrl+Alt+L and Fn+Space still lock and sleep at once. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
+Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI” and the host name. Optional stats update once a second. The LCD follows the desk dim and blank timers. While video goes to an HDMI monitor, the idle auto-lock and sleep timers wait, so the stream, Wi-Fi and the VPN stay up; Ctrl+Alt+L, Fn+Space and holding Tab still lock and sleep at once. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
 
 Under **Settings → Security → Disk passphrase**, enter the current passphrase, then type the
 new passphrase twice. Use at least eight printable ASCII characters. Spaces count.
@@ -68,7 +68,8 @@ Tab shows or hides the field. Esc cancels before submission. Wait for
 “Passphrase changed” before using the new passphrase at boot.
 
 Press Ctrl+Alt+L or choose **Power → Lock** to lock both displays.
-Press Fn+Space or choose **Power → Sleep** to sleep immediately, including from CodeDeck or Moonlight. Sleep locks the desk, turns off both displays and wireless radios, and sets the CPU governor to powersave. Ethernet and USB networking stay up. The host app keeps running.
+Press Fn+Space, hold Tab for a second, or choose **Power → Sleep** to sleep immediately, including from CodeDeck or Moonlight. Sleep locks the desk, turns off both displays and wireless radios, and sets the CPU governor to powersave. Ethernet and USB networking stay up. The host app keeps running.
+A quick tap of Tab still types Tab; it goes through when the key is released, and holding it no longer repeats.
 Wake the LCD with any key, then enter the passcode on the handheld or a USB keyboard.
 With no passcode set, press Enter. Boot starts at the desk after disk unlock.
 

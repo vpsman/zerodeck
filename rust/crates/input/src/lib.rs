@@ -2,12 +2,17 @@ use evdev::{Device, EventType, KeyCode};
 use std::{
     collections::HashSet,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, RawFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
+
+/// Holding the built-in Tab key this long sleeps, like Fn+Space, as the
+/// key's legend shows. A shorter tap types Tab when it is released.
+pub const TAB_HOLD: Duration = Duration::from_secs(1);
+const TAB: u16 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -256,9 +261,73 @@ fn keylog(events: &[evdev::InputEvent]) {
         let _ = writeln!(f, "{line}");
     }
 }
+/// The built-in Tab key: a tap is Tab, sent on release; a hold of
+/// [`TAB_HOLD`] is Sleep. Repeats are dropped.
+#[derive(Default)]
+struct TabHold {
+    /// The press, its kernel timestamp, and when it was read.
+    down: Option<(Press, SystemTime, Instant)>,
+}
+impl TabHold {
+    fn key(
+        &mut self,
+        press: Option<Press>,
+        value: i32,
+        at: SystemTime,
+        now: Instant,
+    ) -> Option<Press> {
+        match value {
+            1 => {
+                self.down = press.map(|p| (p, at, now));
+                None
+            }
+            // A release only counts for a press seen here: a Tab held
+            // while the keyboard opened, or one that already slept, is dropped.
+            0 => self.down.take().map(|(p, down, _)| {
+                // Kernel timestamps, so a late read can't stretch a tap.
+                if at.duration_since(down).is_ok_and(|held| held >= TAB_HOLD) {
+                    Press {
+                        key: Key::Sleep,
+                        ..p
+                    }
+                } else {
+                    p
+                }
+            }),
+            _ => None,
+        }
+    }
+    fn expire(&mut self, now: Instant) -> Option<Press> {
+        let deadline = self.deadline()?;
+        (now >= deadline).then(|| {
+            let (p, ..) = self.down.take().unwrap();
+            Press {
+                key: Key::Sleep,
+                ..p
+            }
+        })
+    }
+    fn deadline(&self) -> Option<Instant> {
+        self.down.map(|(_, _, seen)| seen + TAB_HOLD)
+    }
+}
+
+fn check(r: libc::c_int) -> io::Result<libc::c_int> {
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(r)
+    }
+}
+
 pub struct Keyboard {
     device: Device,
     decoder: Decoder,
+    tab: TabHold,
+    /// Fires when a held Tab reaches [`TAB_HOLD`].
+    timer: OwnedFd,
+    /// The device and the timer: what callers poll.
+    ready: OwnedFd,
 }
 impl Keyboard {
     /// Held-key repeat for this keyboard (the kernel's, so every reader gets
@@ -280,13 +349,69 @@ impl Keyboard {
             .find(|(_, d)| d.name() == Some("tca8418c"))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "tca8418c keyboard"))?;
         device.grab()?;
+        // A timer tick alone makes `ready` readable, with nothing to read.
+        device.set_nonblocking(true)?;
         let mut decoder = Decoder::default();
         let state = device.get_key_state()?;
         decoder.fn_layer = state.contains(KeyCode(389));
         for key in state.iter() {
             decoder.decode(key.0, 1);
         }
-        Ok(Self { device, decoder })
+        let timer = unsafe {
+            OwnedFd::from_raw_fd(check(libc::timerfd_create(
+                libc::CLOCK_MONOTONIC,
+                libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
+            ))?)
+        };
+        let ready =
+            unsafe { OwnedFd::from_raw_fd(check(libc::epoll_create1(libc::EPOLL_CLOEXEC))?) };
+        for fd in [device.as_raw_fd(), timer.as_raw_fd()] {
+            let mut event = libc::epoll_event {
+                events: libc::EPOLLIN as u32,
+                u64: fd as u64,
+            };
+            check(unsafe {
+                libc::epoll_ctl(ready.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event)
+            })?;
+        }
+        Ok(Self {
+            device,
+            decoder,
+            tab: TabHold::default(),
+            timer,
+            ready,
+        })
+    }
+    /// Wake when a held Tab is due to sleep, or never.
+    fn arm(&self) -> io::Result<()> {
+        let left = self
+            .tab
+            .deadline()
+            // A zero value would disarm the timer.
+            .map(|t| {
+                t.saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1))
+            });
+        let spec = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: left.map_or(
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                },
+                |d| libc::timespec {
+                    tv_sec: d.as_secs() as _,
+                    tv_nsec: d.subsec_nanos() as _,
+                },
+            ),
+        };
+        check(unsafe {
+            libc::timerfd_settime(self.timer.as_raw_fd(), 0, &spec, std::ptr::null_mut())
+        })?;
+        Ok(())
     }
     pub fn presses(&mut self) -> io::Result<Vec<Press>> {
         Ok(self
@@ -308,23 +433,43 @@ impl Keyboard {
             .collect())
     }
     /// Includes Fn+Enter release for push-to-talk. Values are release, press and repeat (0, 1, 2).
+    /// Tab arrives as one press: on release for a tap, or as Sleep once held.
     pub fn transitions(&mut self) -> io::Result<Vec<(Press, i32)>> {
-        let events: Vec<_> = self.device.fetch_events()?.collect();
-        keylog(&events);
-        Ok(events
+        let _ = unsafe { libc::read(self.timer.as_raw_fd(), [0u8; 8].as_mut_ptr().cast(), 8) };
+        let events: Vec<_> = match self.device.fetch_events() {
+            Ok(events) => events.collect(),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        if !events.is_empty() {
+            keylog(&events);
+        }
+        let now = Instant::now();
+        let mut out = Vec::new();
+        for e in events
             .into_iter()
             .filter(|e| e.event_type() == EventType::KEY)
-            .filter_map(|e| {
-                self.decoder
-                    .decode(e.code(), e.value())
-                    .map(|press| (press, e.value()))
-            })
-            .collect())
+        {
+            let press = self.decoder.decode(e.code(), e.value());
+            if e.code() == TAB {
+                out.extend(
+                    self.tab
+                        .key(press, e.value(), e.timestamp(), now)
+                        .map(|p| (p, 1)),
+                );
+            } else if let Some(press) = press {
+                out.push((press, e.value()));
+            }
+        }
+        out.extend(self.tab.expire(now).map(|p| (p, 1)));
+        self.arm()?;
+        Ok(out)
     }
 }
+/// Readable when keys are waiting or a held Tab is due.
 impl AsRawFd for Keyboard {
     fn as_raw_fd(&self) -> RawFd {
-        self.device.as_raw_fd()
+        self.ready.as_raw_fd()
     }
 }
 impl Drop for Keyboard {
@@ -448,6 +593,41 @@ fn fn_space_follows_the_kernel_layer() {
     assert_eq!(decoder.decode(57, 1).unwrap().key, Key::Sleep);
     decoder.decode(389, 0);
     assert_eq!(decoder.decode(57, 1).unwrap().key, Key::Text(' '));
+}
+
+#[test]
+fn tab_tap_types_tab_on_release_and_hold_sleeps() {
+    let mut d = Decoder::default();
+    let mut tab = TabHold::default();
+    let (t0, i0) = (SystemTime::UNIX_EPOCH, Instant::now());
+    let quick = t0 + Duration::from_millis(200);
+    // A tap: nothing on press or repeat, Tab on release, with its modifiers.
+    d.decode(42, 1);
+    assert!(tab.key(d.decode(TAB, 1), 1, t0, i0).is_none());
+    d.decode(42, 0);
+    assert!(tab.key(d.decode(TAB, 2), 2, quick, i0).is_none());
+    assert!(tab.expire(i0 + Duration::from_millis(200)).is_none());
+    let p = tab.key(d.decode(TAB, 0), 0, quick, i0).unwrap();
+    assert_eq!(p.key, Key::Tab);
+    assert!(p.mods.shift);
+    assert!(tab.deadline().is_none());
+    // A hold sleeps once, at the deadline; its release is dropped.
+    tab.key(d.decode(TAB, 1), 1, t0, i0);
+    assert_eq!(tab.deadline(), Some(i0 + TAB_HOLD));
+    assert_eq!(tab.expire(i0 + TAB_HOLD).unwrap().key, Key::Sleep);
+    assert!(tab.expire(i0 + TAB_HOLD * 2).is_none());
+    assert!(tab.key(d.decode(TAB, 0), 0, t0 + TAB_HOLD, i0).is_none());
+    // A long hold read late still sleeps; a tap read late is still Tab.
+    tab.key(d.decode(TAB, 1), 1, t0, i0);
+    let late = tab.key(d.decode(TAB, 0), 0, t0 + TAB_HOLD, i0);
+    assert_eq!(late.unwrap().key, Key::Sleep);
+    tab.key(d.decode(TAB, 1), 1, t0, i0);
+    assert_eq!(
+        tab.key(d.decode(TAB, 0), 0, quick, i0).unwrap().key,
+        Key::Tab
+    );
+    // A release with no press seen (held when the keyboard opened) is dropped.
+    assert!(tab.key(d.decode(TAB, 0), 0, quick, i0).is_none());
 }
 
 #[test]
