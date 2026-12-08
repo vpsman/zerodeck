@@ -333,15 +333,67 @@ impl Settings {
 }
 
 /// Zero disables the idle action. Sleep takes priority when both are due.
+/// Neither is due while a stream plays on a monitor in the background:
+/// someone is watching it, and sleep would take the network from under it.
 pub fn idle_lock(settings: &Settings, last: std::time::Instant) -> Option<bool> {
     let elapsed = last.elapsed().as_secs();
-    if settings.sleep > 0 && elapsed >= settings.sleep as u64 {
+    let due = if settings.sleep > 0 && elapsed >= settings.sleep as u64 {
         Some(true)
     } else if settings.auto_lock > 0 && elapsed >= settings.auto_lock as u64 {
         Some(false)
     } else {
         None
+    };
+    due.filter(|_| !background_stream())
+}
+
+const BACKGROUND_STREAM: &str = "/run/zerodeck-stream.background";
+
+/// Held by a stream for as long as it plays on an HDMI monitor while the desk
+/// has the LCD and the built-in keyboard. It is a file lock, so a stream that
+/// dies takes its claim with it.
+pub struct BackgroundStream(#[allow(dead_code)] fs::File);
+impl BackgroundStream {
+    pub fn hold() -> io::Result<Self> {
+        Self::hold_at(Path::new(BACKGROUND_STREAM))
     }
+    fn hold_at(path: &Path) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(file))
+    }
+}
+
+/// Whether a background stream is playing on the monitor right now.
+pub fn background_stream() -> bool {
+    held(Path::new(BACKGROUND_STREAM))
+}
+fn held(path: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    // The probe's own lock goes when `file` closes.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) < 0 }
+}
+
+#[test]
+fn a_background_stream_holds_its_claim_only_while_it_lives() {
+    let path = std::env::temp_dir().join(format!("zerodeck-background-{}", std::process::id()));
+    assert!(!held(&path));
+    let stream = BackgroundStream::hold_at(&path).unwrap();
+    assert!(held(&path));
+    assert!(BackgroundStream::hold_at(&path).is_err());
+    drop(stream);
+    assert!(!held(&path));
+    fs::remove_file(path).unwrap();
 }
 
 pub fn timeout_label(seconds: i32) -> String {

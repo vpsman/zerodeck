@@ -16,7 +16,8 @@ const USAGE: &str = "usage: zerodeck-stream COMMAND
                       [--sops on|off] [--mouse relative|absolute]
                       [--swap-alt-meta on|off] [--stats on|off]
                       stream an app (default: the host's Desktop, or the
-                      app already running); Ctrl+Alt+Shift+Q ends it";
+                      app already running); Ctrl+Alt+Shift+Q ends it, and
+                      Fn+Tab leaves it on the monitor and returns to the desk";
 
 #[cfg(target_arch = "aarch64")]
 mod stream_route;
@@ -132,29 +133,89 @@ fn stream(
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use zerodeck_stream::gamestream::{Client, Identity};
+    use zerodeck_stream::input::{Mode, Stop};
     use zerodeck_stream::stream::{self, Config, Event};
+    use zerodeck_stream::video::{self, Decoder, display_mode};
 
     let s = |e: std::io::Error| e.to_string();
     use std::{
-        io::Read,
-        os::{fd::AsRawFd, unix::net::UnixStream},
-        time::Duration,
+        io::{Read, Write},
+        os::{
+            fd::AsRawFd,
+            unix::net::{UnixListener, UnixStream},
+        },
+        time::{Duration, Instant},
     };
-    use zerodeck_stream::video::{Decoder, display_mode};
+    /// Ask the desk for its keyboard and LCD. It has let go of both once it
+    /// answers, and takes them back when the connection closes.
+    fn attach() -> std::io::Result<UnixStream> {
+        let mut conn = UnixStream::connect(desk_lock::FOREGROUND_SOCKET)?;
+        conn.set_read_timeout(Some(Duration::from_secs(5)))?;
+        conn.read_exact(&mut [0])?;
+        Ok(conn)
+    }
+    /// A stream on the monitor with the deck back in the desk's hands.
+    struct Control {
+        listener: UnixListener,
+        /// Held while video plays. The desk's idle timers and its HDMI clock
+        /// wait on it.
+        claim: Option<ui::device::BackgroundStream>,
+        /// The lock screen that stopped the stream, until it starts it again.
+        locker: Option<UnixStream>,
+    }
+    impl Control {
+        fn open() -> std::io::Result<Self> {
+            use std::os::unix::fs::PermissionsExt;
+            let claim = ui::device::BackgroundStream::hold()?;
+            let path = desk_lock::STREAM_CONTROL;
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            let listener = UnixListener::bind(path)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            listener.set_nonblocking(true)?;
+            Ok(Self {
+                listener,
+                claim: Some(claim),
+                locker: None,
+            })
+        }
+        /// The next order, and the connection waiting for its answer.
+        fn order(&mut self) -> Option<(u8, UnixStream)> {
+            let mut order = [0];
+            if let Some(mut conn) = self.locker.take() {
+                let mut fd = libc::pollfd {
+                    fd: conn.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
+                    // A lock screen that went away leaves the stream stopped
+                    // for the next one to start.
+                    return (conn.read(&mut order).ok()? == 1).then_some((order[0], conn));
+                }
+                self.locker = Some(conn);
+            }
+            let (mut conn, _) = self.listener.accept().ok()?;
+            conn.set_nonblocking(false).ok()?;
+            conn.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+            (conn.read(&mut order).ok()? == 1).then_some((order[0], conn))
+        }
+    }
+    impl Drop for Control {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(desk_lock::STREAM_CONTROL);
+        }
+    }
     let signal = ui::console::shutdown_fd().map_err(s)?;
-    let _foreground;
+    let mut foreground = None;
     let _vt;
     if desk_lock::pending().map_err(s)? {
         return Err("unlock the desk before streaming".into());
     }
-    match UnixStream::connect(desk_lock::FOREGROUND_SOCKET) {
-        Ok(mut conn) => {
-            conn.set_read_timeout(Some(Duration::from_secs(5)))
-                .map_err(s)?;
-            let mut ack = [0];
-            conn.read_exact(&mut ack).map_err(s)?;
-            _foreground = Some(conn);
-        }
+    match attach() {
+        Ok(conn) => foreground = Some(conn),
         Err(e)
             if matches!(
                 e.kind(),
@@ -170,6 +231,7 @@ fn stream(
         }
         Err(e) => return Err(s(e)),
     }
+    video::DETACHABLE.store(foreground.is_some(), Ordering::Relaxed);
     let mut prefs = zerodeck_stream::settings::Preferences::load().map_err(s)?;
     let mut app_name = None;
     let mut it = args.iter().copied();
@@ -267,77 +329,184 @@ fn stream(
         events: connect()?,
         connect,
     };
-    loop {
+    struct Keys {
+        stop: Arc<AtomicBool>,
+        thread: std::thread::JoinHandle<Stop>,
+    }
+    impl Keys {
+        fn end(self) -> Result<Stop, String> {
+            self.stop.store(true, Ordering::Relaxed);
+            self.thread
+                .join()
+                .map_err(|_| "input thread stopped".into())
+        }
+    }
+    let keys = |mode| {
         let stop = Arc::new(AtomicBool::new(false));
         let settings = ui::device::Settings::load();
-        let input_settings = settings.clone();
-        let input = {
+        let thread = {
             let stop = stop.clone();
             std::thread::spawn(move || {
                 zerodeck_stream::input::forward(
                     stop,
-                    input_settings,
+                    settings,
                     absolute,
                     swap,
                     (width, height),
+                    mode,
                 )
             })
         };
-        let mut microphone = None;
-        let result = loop {
-            let mut fd = libc::pollfd {
-                fd: signal.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
-                break Ok(());
-            }
-            match session
-                .events
-                .recv_timeout(std::time::Duration::from_millis(200))
-            {
-                Ok(Event::Ended(r)) => break r,
-                Ok(Event::Started) => {
-                    eprintln!("streaming; Ctrl+Alt+Shift+Q ends it");
-                    match zerodeck_stream::vban::Config::load()
-                        .and_then(|c| c.start(Some(&host.address)))
-                    {
-                        Ok(sender) => microphone = sender,
-                        Err(e) => eprintln!("VBAN: {e}"),
-                    }
-                }
-                Ok(Event::Poor(p)) => eprintln!("connection {}", if p { "poor" } else { "ok" }),
-                Ok(Event::Stage(_)) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if input.is_finished() => {
+        Keys { stop, thread }
+    };
+    let seat = |foreground: &Option<UnixStream>| {
+        if foreground.is_some() {
+            Mode::Foreground
+        } else {
+            Mode::Standalone
+        }
+    };
+    let mut input = Some(keys(seat(&foreground)));
+    let mut control = None::<Control>;
+    // Stopped for a lock screen, which starts it again.
+    let mut suspended = false;
+    // When a background stream last lost its monitor.
+    let mut lost = None::<Instant>;
+    let mut microphone = None;
+    let result = loop {
+        let mut fd = libc::pollfd {
+            fd: signal.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut fd, 1, 0) } > 0 {
+            break Ok(());
+        }
+        if let Some((order, mut conn)) = control.as_mut().and_then(Control::order) {
+            match order {
+                b'q' => {
+                    // Whoever asked sees the claim gone before the answer.
+                    drop(control.take());
+                    let _ = conn.write_all(b"1");
                     break Ok(());
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(_) => break Ok(()),
+                b's' => {
+                    if !suspended {
+                        // The lock screen takes the external keyboards next.
+                        if let Some(input) = input.take() {
+                            input.end()?;
+                        }
+                        microphone = None;
+                        stream::stop();
+                        suspended = true;
+                    }
+                    if let Some(control) = &mut control {
+                        control.claim = None;
+                        let _ = conn.write_all(b"1");
+                        control.locker = Some(conn);
+                    }
+                }
+                b'r' if suspended => {
+                    if let Some(control) = &mut control {
+                        control.claim = Some(ui::device::BackgroundStream::hold().map_err(s)?);
+                    }
+                    let _ = conn.write_all(b"1");
+                    session.events = (session.connect)()?;
+                    input = Some(keys(Mode::Background));
+                    suspended = false;
+                    lost = None;
+                }
+                b'f' if !suspended => {
+                    if let Some(input) = input.take() {
+                        input.end()?;
+                    }
+                    let _ = conn.write_all(b"1");
+                    drop(conn);
+                    foreground = Some(attach().map_err(s)?);
+                    control = None;
+                    video::BACKGROUND.store(false, Ordering::Relaxed);
+                    input = Some(keys(Mode::Foreground));
+                }
+                _ => {}
             }
-        };
-        drop(microphone);
-        stop.store(true, Ordering::Relaxed);
-        let lock = input.join().map_err(|_| "input thread stopped")?;
-        if let Some((asleep, last)) = lock {
-            let mut keyboard = input::Keyboard::open().map_err(s)?;
-            let mut lcd = linux_display::Lcd::open().map_err(s)?;
-            if desk_lock::run(
-                &signal,
-                &mut keyboard,
-                &mut lcd,
-                &settings,
-                asleep,
-                last,
-                Some(&mut session),
-            )
-            .map_err(s)?
-            {
-                continue;
-            }
-            return Ok(());
+            continue;
         }
-        stream::stop();
-        return result;
+        if suspended {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if control.is_some() {
+            if video::ON_HDMI.load(Ordering::Relaxed) {
+                lost = None;
+            } else if lost.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(30) {
+                break Err("the monitor was disconnected".into());
+            }
+        }
+        match session.events.recv_timeout(Duration::from_millis(200)) {
+            Ok(Event::Ended(r)) => break r,
+            Ok(Event::Started) => {
+                eprintln!("streaming; Ctrl+Alt+Shift+Q ends it");
+                match zerodeck_stream::vban::Config::load()
+                    .and_then(|c| c.start(Some(&host.address)))
+                {
+                    Ok(sender) => microphone = sender,
+                    Err(e) => eprintln!("VBAN: {e}"),
+                }
+            }
+            Ok(Event::Poor(p)) => eprintln!("connection {}", if p { "poor" } else { "ok" }),
+            Ok(Event::Stage(_)) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                if input.as_ref().is_some_and(|i| i.thread.is_finished()) =>
+            {
+                match input.take().unwrap().end()? {
+                    Stop::Quit => break Ok(()),
+                    Stop::Lock { sleep, last } => {
+                        microphone = None;
+                        let settings = ui::device::Settings::load();
+                        let mut keyboard = input::Keyboard::open().map_err(s)?;
+                        let mut lcd = linux_display::Lcd::open().map_err(s)?;
+                        if !desk_lock::run(
+                            &signal,
+                            &mut keyboard,
+                            &mut lcd,
+                            &settings,
+                            sleep,
+                            last,
+                            Some(&mut session),
+                        )
+                        .map_err(s)?
+                        {
+                            return Ok(());
+                        }
+                        input = Some(keys(seat(&foreground)));
+                    }
+                    Stop::Background => match Control::open() {
+                        Ok(open) => {
+                            control = Some(open);
+                            video::BACKGROUND.store(true, Ordering::Relaxed);
+                            // The desk takes its keyboard and LCD back.
+                            foreground = None;
+                            lost = None;
+                            input = Some(keys(Mode::Background));
+                        }
+                        Err(e) => {
+                            eprintln!("background: {e}");
+                            input = Some(keys(Mode::Foreground));
+                        }
+                    },
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => break Ok(()),
+        }
+    };
+    drop(microphone);
+    if let Some(input) = input {
+        let _ = input.end();
     }
+    // A lock screen has already stopped a suspended stream.
+    if !suspended {
+        stream::stop();
+    }
+    result
 }

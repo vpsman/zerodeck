@@ -14,7 +14,12 @@ use ui::device::Settings;
 
 /// Whether decoded video is going to an HDMI monitor right now. Someone is
 /// watching it, so the stream's idle lock and sleep timers hold off.
-pub static ON_HDMI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static ON_HDMI: AtomicBool = AtomicBool::new(false);
+/// Whether the stream can hand the LCD back to the desk and keep playing on
+/// the monitor. The LCD says so.
+pub static DETACHABLE: AtomicBool = AtomicBool::new(false);
+/// Whether it has. The LCD is then the desk's, and nothing here writes to it.
+pub static BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn fit(w: u32, h: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
     let (rw, rh) = if w * dh > h * dw {
@@ -128,13 +133,15 @@ impl Panel {
 }
 impl Drop for Panel {
     fn drop(&mut self) {
-        self.lcd.bytes().copy_from_slice(&self.saved)
+        if !BACKGROUND.load(Ordering::Relaxed) {
+            self.lcd.bytes().copy_from_slice(&self.saved)
+        }
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        ON_HDMI.store(false, std::sync::atomic::Ordering::Relaxed);
+        ON_HDMI.store(false, Ordering::Relaxed);
     }
 }
 struct Capture {
@@ -151,6 +158,8 @@ struct Capture {
     next_probe: i64,
     format: Format,
     visible: (u32, u32),
+    /// Whether the LCD was this stream's to draw on at the last frame.
+    lcd: bool,
 }
 impl Capture {
     fn new(f: &File) -> io::Result<Self> {
@@ -189,11 +198,12 @@ impl Capture {
             ready: Samples::default(),
             lcd_time: Samples::default(),
             next_lcd: 0,
+            lcd: !BACKGROUND.load(Ordering::Relaxed),
         })
     }
     fn release_overlay(&mut self, f: &File) -> io::Result<()> {
         self.overlay = None;
-        ON_HDMI.store(false, std::sync::atomic::Ordering::Relaxed);
+        ON_HDMI.store(false, Ordering::Relaxed);
         if let Some(i) = self.held.take() {
             queue(f, CAPTURE, i, 0, 0)?;
         }
@@ -208,6 +218,10 @@ impl Capture {
         stats_changed: bool,
     ) -> io::Result<()> {
         let time = now();
+        let lcd = !BACKGROUND.load(Ordering::Relaxed);
+        // Back from the background: the desk's screen is still on the LCD.
+        let mut label = lcd && !self.lcd && self.overlay.is_some();
+        self.lcd = lcd;
         if time >= self.next_probe {
             self.next_probe = time + 3_000_000;
             if self.overlay.as_ref().is_some_and(|o| !o.connected()) {
@@ -231,12 +245,9 @@ impl Capture {
                     Ok(overlay) => {
                         if overlay.is_some() {
                             self.mirror = None;
-                            self.panel
-                                .lcd
-                                .bytes()
-                                .copy_from_slice(crate::panel::hdmi_screen(host).data());
+                            label = lcd;
                         }
-                        ON_HDMI.store(overlay.is_some(), std::sync::atomic::Ordering::Relaxed);
+                        ON_HDMI.store(overlay.is_some(), Ordering::Relaxed);
                         self.overlay = overlay;
                     }
                     Err(e) => eprintln!("HDMI: {e}"),
@@ -255,8 +266,19 @@ impl Capture {
                 }
             }
         }
-        if self.overlay.is_some() {
-            if stats_changed && let Some(stats) = stats {
+        if label && self.overlay.is_some() {
+            let detachable = DETACHABLE.load(Ordering::Relaxed);
+            self.panel
+                .lcd
+                .bytes()
+                .copy_from_slice(crate::panel::hdmi_screen(host, detachable).data());
+        }
+        if !lcd {
+            // Without a monitor a background stream has nowhere to draw.
+        } else if self.overlay.is_some() {
+            if (stats_changed || label)
+                && let Some(stats) = stats
+            {
                 self.panel.stats(stats);
             }
         } else if self.mirror.is_none() || time >= self.next_lcd {

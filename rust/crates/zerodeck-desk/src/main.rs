@@ -255,10 +255,14 @@ fn desk(palette: ui::Palette) -> io::Result<()> {
             for t in [
                 Some(now + Duration::from_secs(3)),
                 (!blanked).then_some(blank),
+                // A background stream holds these off once they are due.
+                // The three-second tick above picks them up when it ends.
                 (app.settings.sleep > 0)
-                    .then(|| last + Duration::from_secs(app.settings.sleep as u64)),
+                    .then(|| last + Duration::from_secs(app.settings.sleep as u64))
+                    .filter(|t| *t > now),
                 (app.settings.auto_lock > 0)
-                    .then(|| last + Duration::from_secs(app.settings.auto_lock as u64)),
+                    .then(|| last + Duration::from_secs(app.settings.auto_lock as u64))
+                    .filter(|t| *t > now),
                 (matches!(app.view, View::Moonlight | View::Media | View::Vpn))
                     .then_some(now + Duration::from_millis(100)),
                 (app.scan.is_some() || (app.view == View::Vpn && app.vpn.scanning()))

@@ -247,6 +247,33 @@ pub struct RuntimeRequest {
     pub decision: Option<String>,
 }
 
+/// The provider's own id for an item. An approval carries the id of the
+/// command, edit or tool call it asks about.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NativeRef {
+    pub native_id: String,
+}
+
+/// Commands send `input` as text. Other tools send their arguments as JSON,
+/// shown one `name: value` per line.
+fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let plain = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    Ok(match Value::deserialize(d)? {
+        Value::Null => None,
+        Value::Object(map) => Some(
+            map.iter()
+                .map(|(name, v)| format!("{name}: {}", plain(v)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        other => Some(plain(&other)),
+    })
+}
+
 /// One entry in a thread's transcript.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -263,13 +290,17 @@ pub struct Item {
     pub title: Option<String>,
     pub text: Option<String>,
     pub streaming: Option<bool>,
-    /// Commands: what ran.
+    /// Commands: what ran. Other tools: their arguments.
+    #[serde(deserialize_with = "text")]
     pub input: Option<String>,
     pub exit_code: Option<i64>,
+    pub tool_name: Option<String>,
     /// File changes.
     pub file_name: Option<String>,
     pub additions: Option<u64>,
     pub deletions: Option<u64>,
+    pub diff_str: Option<String>,
+    pub native_item_ref: Option<NativeRef>,
     /// Approvals.
     pub request_id: Option<String>,
     pub request_kind: Option<String>,
@@ -312,10 +343,20 @@ impl Thread {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
+                let local = list::<Item>(&p["turnItems"]);
                 self.items = if visible.is_empty() {
-                    list(&p["turnItems"])
+                    local
                 } else {
-                    visible.iter().filter_map(|v| decode(&v["item"])).collect()
+                    let mut items: Vec<Item> =
+                        visible.iter().filter_map(|v| decode(&v["item"])).collect();
+                    // A bounded snapshot keeps a pending request's row here
+                    // once newer work has pushed it out of the visible window.
+                    for item in local {
+                        if item.request_id.is_some() && !items.iter().any(|i| i.id == item.id) {
+                            items.push(item)
+                        }
+                    }
+                    items
                 };
                 self.items
                     .retain(|i| i.thread_id == self.id || i.thread_id.is_empty());
@@ -391,10 +432,70 @@ impl Thread {
                     r,
                     self.items
                         .iter()
-                        .find(|i| i.request_id.as_deref() == Some(r.id.as_str())),
+                        .rfind(|i| i.request_id.as_deref() == Some(r.id.as_str())),
                 )
             })
             .collect()
+    }
+
+    /// Everything a pending request asks to do, for review before answering:
+    /// its prompt, then the whole command, edit or tool call it is about, then
+    /// the provider's reason. Some providers put only a summary such as
+    /// "Ran command" in the prompt and the command itself on its own row.
+    pub fn request_detail(&self, request: &Item) -> String {
+        let native = request
+            .native_item_ref
+            .as_ref()
+            .map(|r| r.native_id.as_str())
+            .filter(|id| !id.is_empty());
+        let subject = native.and_then(|id| {
+            self.items.iter().rfind(|i| {
+                i.request_id.is_none()
+                    && i.native_item_ref
+                        .as_ref()
+                        .is_some_and(|r| r.native_id == id)
+            })
+        });
+        fn own(s: &Option<String>) -> Option<&str> {
+            s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(i) = subject {
+            match i.kind.as_str() {
+                "file_change" => {
+                    if let Some(name) = own(&i.file_name) {
+                        parts.push(format!(
+                            "{name}  +{} -{}",
+                            i.additions.unwrap_or(0),
+                            i.deletions.unwrap_or(0)
+                        ));
+                    }
+                    parts.extend(own(&i.diff_str).map(String::from));
+                }
+                "command_execution" => parts.extend(own(&i.input).map(String::from)),
+                _ => {
+                    parts.extend(own(&i.tool_name).map(String::from));
+                    parts.extend(own(&i.input).map(String::from));
+                }
+            }
+        }
+        if let Some(prompt) = own(&request.prompt) {
+            // "Ran command" over the command it summarises adds nothing, nor
+            // does a prompt the row already spells out.
+            let summary =
+                !parts.is_empty() && subject.is_some_and(|i| own(&i.title) == Some(prompt));
+            if !summary && !parts.iter().any(|p| p.contains(prompt)) {
+                parts.retain(|p| !prompt.contains(p.as_str()));
+                parts.insert(0, prompt.into());
+            }
+        }
+        if parts.is_empty() {
+            parts.extend(own(&request.title).map(String::from));
+        }
+        if let Some(reason) = own(&request.reason) {
+            parts.push(format!("Reason: {reason}"));
+        }
+        parts.join("\n")
     }
 
     /// The run in progress, if any: the latest run that hasn't finished.
@@ -540,11 +641,75 @@ mod tests {
         t.apply(&ev(58, "turn-item.updated", json!({"id":"i5","threadId":"T","ordinal":2000005,"type":"assistant_message","status":"completed","text":"done","streaming":false})));
         assert_eq!(t.items.last().unwrap().text.as_deref(), Some("done"));
         assert_eq!(t.items.len(), 5);
+        // Tool arguments arrive as JSON, not text, and still decode.
+        assert!(t.apply(&ev(59, "turn-item.updated", json!({"id":"d1","threadId":"T","ordinal":2000006,"type":"dynamic_tool","toolName":"Read","input":{"path":"/w/a","limit":2}}))));
+        assert_eq!(
+            t.items.last().unwrap().input.as_deref(),
+            Some("limit: 2\npath: /w/a")
+        );
         // Items from other threads (a child's stream) stay out.
         assert!(!t.apply(&ev(
-            59,
+            60,
             "turn-item.updated",
             json!({"id":"c1","threadId":"CHILD","ordinal":1,"type":"assistant_message"})
         )));
+    }
+
+    #[test]
+    fn approvals_show_the_whole_command() {
+        let native = |id: &str| json!({"driver":"x","nativeId":id,"strength":"weak"});
+        let mut t = Thread::new("T");
+        // The request's row sits outside the visible window of a bounded snapshot.
+        t.apply(&json!({"kind":"snapshot","snapshotSequence":1,"projection":{
+            "runtimeRequests":[{"id":"q1","kind":"command","status":"pending"}],
+            "visibleTurnItems":[
+                {"item":{"id":"c1","threadId":"T","ordinal":1,"type":"command_execution","title":"Ran command",
+                         "input":"hostname; cat ~/.ssh/config","nativeItemRef":native("call-1")}}],
+            "turnItems":[
+                {"id":"c1","threadId":"T","ordinal":1,"type":"command_execution","input":"hostname; cat ~/.ssh/config"},
+                {"id":"a1","threadId":"T","ordinal":2,"type":"approval_request","requestId":"q1","requestKind":"command",
+                 "prompt":"Ran command","reason":"Outside the workspace","nativeItemRef":native("call-1")}]}}));
+        assert_eq!(t.items.len(), 2);
+        let detail = |t: &Thread| t.request_detail(t.waiting()[0].1.unwrap());
+        // The provider's summary gives way to the command on the linked row.
+        assert_eq!(
+            detail(&t),
+            "hostname; cat ~/.ssh/config\nReason: Outside the workspace"
+        );
+        let ev = |seq: u64, payload: Value| json!({"kind":"event","sequence":seq,"event":{"type":"turn-item.updated","payload":payload}});
+        // A prompt that is the command shows once, with or without its row.
+        t.apply(&ev(
+            2,
+            json!({"id":"a1","threadId":"T","ordinal":2,"type":"approval_request","requestId":"q1",
+            "prompt":"hostname; cat ~/.ssh/config","nativeItemRef":native("call-1")}),
+        ));
+        assert_eq!(detail(&t), "hostname; cat ~/.ssh/config");
+        t.apply(&ev(
+            3,
+            json!({"id":"a1","threadId":"T","ordinal":2,"type":"approval_request","requestId":"q1",
+            "prompt":"make test\nmake install","nativeItemRef":native("permission-7")}),
+        ));
+        assert_eq!(detail(&t), "make test\nmake install");
+        // Another tool: the prompt, then the tool and its arguments.
+        t.apply(&ev(4, json!({"id":"d1","threadId":"T","ordinal":3,"type":"dynamic_tool","toolName":"t3.configure",
+            "input":{"mode":"auto"},"nativeItemRef":native("call-2")})));
+        t.apply(&ev(
+            5,
+            json!({"id":"a1","threadId":"T","ordinal":4,"type":"approval_request","requestId":"q1",
+            "prompt":"Run t3_configure","nativeItemRef":native("call-2")}),
+        ));
+        assert_eq!(detail(&t), "Run t3_configure\nt3.configure\nmode: auto");
+        // An edit: the file and its diff.
+        t.apply(&ev(
+            6,
+            json!({"id":"f1","threadId":"T","ordinal":5,"type":"file_change","fileName":"src/a.rs",
+            "additions":1,"deletions":1,"diffStr":"-old\n+new","nativeItemRef":native("call-3")}),
+        ));
+        t.apply(&ev(
+            7,
+            json!({"id":"a1","threadId":"T","ordinal":6,"type":"approval_request","requestId":"q1",
+            "prompt":"src/a.rs","nativeItemRef":native("call-3")}),
+        ));
+        assert_eq!(detail(&t), "src/a.rs  +1 -1\n-old\n+new");
     }
 }

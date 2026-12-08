@@ -244,7 +244,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     Event::Item { sub: s, value } if s == sub => {
                         if thread.apply(&value) {
                             for item in &thread.items {
-                                let line = render(item);
+                                let line = render(&thread, item);
                                 if shown.get(&item.id) != Some(&line) && !line.is_empty() {
                                     println!("{line}");
                                     shown.insert(item.id.clone(), line);
@@ -418,7 +418,7 @@ fn wait_for(events: &Receiver<Event>, mut done: impl FnMut(&Event) -> bool) -> R
     }
 }
 
-fn render(item: &Item) -> String {
+fn render(thread: &Thread, item: &Item) -> String {
     let text = || item.text.as_deref().unwrap_or_default().trim().to_string();
     match item.kind.as_str() {
         "user_message" => format!("> {}", text()),
@@ -438,7 +438,7 @@ fn render(item: &Item) -> String {
         "approval_request" if item.status == "waiting" => format!(
             "? {} {}  (codedeck approve THREAD {} accept)",
             item.request_kind.as_deref().unwrap_or("request"),
-            item.prompt.as_deref().unwrap_or_default(),
+            thread.request_detail(item),
             item.request_id.as_deref().unwrap_or_default()
         ),
         "approval_request" => format!(

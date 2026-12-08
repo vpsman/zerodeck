@@ -1,6 +1,7 @@
 //! Keyboards and mice to the host while streaming. Every keyboard and mouse
 //! is grabbed so nothing else reacts to them; Ctrl+Alt+Shift+Q (Moonlight's
-//! combo) ends the stream.
+//! combo) ends the stream. A stream in the background leaves the built-in
+//! keyboard to the desk and keeps the rest.
 //!
 //! Keys go as Windows virtual-key codes, which is what the GameStream input
 //! protocol carries. The built-in keyboard's Sym layer reuses spare Linux
@@ -154,7 +155,25 @@ struct Input {
     built_in: bool,
 }
 
-fn scan(open: &mut HashMap<PathBuf, Input>) {
+/// Who has the LCD and the built-in keyboard while the stream plays.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// The stream, lent them by the desk. It can hand them back.
+    Foreground,
+    /// The stream, on its own console.
+    Standalone,
+    /// The desk. The stream plays on the monitor.
+    Background,
+}
+
+/// Why forwarding ended.
+pub enum Stop {
+    Quit,
+    Lock { sleep: bool, last: Instant },
+    Background,
+}
+
+fn scan(open: &mut HashMap<PathBuf, Input>, mode: Mode) {
     for (path, device) in evdev::enumerate() {
         if open.contains_key(&path) {
             continue;
@@ -179,6 +198,9 @@ fn scan(open: &mut HashMap<PathBuf, Input>) {
             continue;
         }
         let built_in = device.name() == Some(BUILT_IN);
+        if built_in && mode == Mode::Background {
+            continue;
+        }
         let mut device = device;
         if device.grab().is_err() {
             continue;
@@ -188,15 +210,18 @@ fn scan(open: &mut HashMap<PathBuf, Input>) {
     }
 }
 
-/// Forward input until `stop` is set or the exit combo is pressed; returns
-/// true for the combo. Run on its own thread while the stream is up.
+/// Forward input until `stop` is set or a key asks for something else. Run
+/// on its own thread while the stream is up.
 pub fn forward(
     stop: Arc<AtomicBool>,
     mut settings: ui::device::Settings,
     absolute: bool,
     swap: bool,
     (width, height): (i32, i32),
-) -> Option<(bool, Instant)> {
+    mode: Mode,
+) -> Stop {
+    // In the background the LCD, its timers and the lock are the desk's.
+    let screen = mode != Mode::Background;
     let (mut x, mut y) = (width / 2, height / 2);
     let mut physical = Mods::default();
     let mut last = Instant::now();
@@ -219,28 +244,28 @@ pub fn forward(
         } else if last > lock_from {
             lock_from = last;
         }
-        if let Some(sleep) = ui::device::idle_lock(&settings, lock_from) {
+        if screen && let Some(sleep) = ui::device::idle_lock(&settings, lock_from) {
             release_all(mods);
-            return Some((sleep, last));
+            return Stop::Lock { sleep, last };
         }
-        if !dimmed && last.elapsed().as_secs() >= settings.dim as u64 {
+        if screen && !dimmed && last.elapsed().as_secs() >= settings.dim as u64 {
             let _ = ui::device::light((settings.brightness / 2).max(1));
             dimmed = true;
         }
-        if !blanked && last.elapsed().as_secs() >= settings.blank as u64 {
+        if screen && !blanked && last.elapsed().as_secs() >= settings.blank as u64 {
             let _ = ui::device::blank(true);
             blanked = true;
         }
         if esc.is_some_and(|t| t.elapsed() >= Duration::from_secs(1)) {
             release_all(mods);
-            return None;
+            return Stop::Quit;
         }
         if tab.is_some_and(|t| t.elapsed() >= ::input::TAB_HOLD) {
             release_all(mods);
-            return Some((true, last));
+            return Stop::Lock { sleep: true, last };
         }
         if last_scan.elapsed() > Duration::from_secs(2) {
-            scan(&mut open);
+            scan(&mut open, mode);
             last_scan = Instant::now();
         }
         let mut fds: Vec<libc::pollfd> = open
@@ -273,7 +298,7 @@ pub fn forward(
                         | EventSummary::AbsoluteAxis(..)
                 ) {
                     last = Instant::now();
-                    if blanked || dimmed {
+                    if screen && (blanked || dimmed) {
                         let _ = ui::device::blank(false);
                         let _ = ui::device::light(settings.brightness);
                         blanked = false;
@@ -290,7 +315,20 @@ pub fn forward(
                         }
                         if input.built_in && fn_layer && code == 57 && value == 1 {
                             release_all(mods);
-                            return Some((true, last));
+                            return Stop::Lock { sleep: true, last };
+                        }
+                        // Fn+Tab gives the deck back to the desk while the
+                        // monitor shows the stream. It never reaches the host,
+                        // and the desk ignores a Tab it did not see go down.
+                        if input.built_in && fn_layer && code == 15 {
+                            if value == 1
+                                && mode == Mode::Foreground
+                                && crate::video::ON_HDMI.load(Ordering::Relaxed)
+                            {
+                                release_all(mods);
+                                return Stop::Background;
+                            }
+                            continue;
                         }
                         // The stream's audio plays here: volume stays local.
                         if matches!(code, 113..=115) {
@@ -308,9 +346,9 @@ pub fn forward(
                             continue;
                         }
                         physical.update(code, down);
-                        if code == 38 && physical.ctrl && physical.alt && down {
+                        if screen && code == 38 && physical.ctrl && physical.alt && down {
                             release_all(mods);
-                            return Some((false, last));
+                            return Stop::Lock { sleep: false, last };
                         }
                         if code == 15 && input.built_in {
                             if value == 1 {
@@ -352,7 +390,7 @@ pub fn forward(
                                     && physical.shift
                                 {
                                     release_all(mods);
-                                    return None;
+                                    return Stop::Quit;
                                 }
                                 key_event(code, value, mods, input.built_in);
                             }
@@ -407,7 +445,7 @@ pub fn forward(
         }
     }
     release_all(mods);
-    None
+    Stop::Quit
 }
 
 fn send_chunks(mut remaining: i64, mut send: impl FnMut(i16) -> i32) -> i32 {

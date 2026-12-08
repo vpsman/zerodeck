@@ -60,7 +60,23 @@ The standalone client accepts the same options for one session, for example
 | `--swap-alt-meta` | Exchange Alt and Meta on the host. Default off. |
 | `--stats` | Show received and decoded fps, frame drops per interval, received video Mbps, decode latency and available RTT on the LCD and in the stream log. The log also records RTT deviation, host processing, queue depth, assembly-to-decoder time, LCD copy and HDMI presentation timing. Default off. |
 
-Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI” and the host name. Optional stats update once a second. The LCD follows the desk dim and blank timers. While video goes to an HDMI monitor, the idle auto-lock and sleep timers wait, so the stream, Wi-Fi and the VPN stay up; Ctrl+Alt+L, Fn+Space and holding Tab still lock and sleep at once. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
+Video uses the hardware H.264 decoder. With HDMI connected, decoded frames go directly to the monitor. The LCD shows “Streaming on HDMI”, the host name and the Fn+Tab hint. Optional stats update once a second. The LCD follows the desk dim and blank timers. While video goes to an HDMI monitor, the idle auto-lock and sleep timers wait, so the stream, Wi-Fi and the VPN stay up; Ctrl+Alt+L, Fn+Space and holding Tab still lock and sleep at once. Without HDMI, the hardware scaler sends video to the LCD at up to 30 fps. During playback the client checks for a monitor every three seconds and switches displays without renegotiating the stream size or frame rate.
+
+While video plays on an HDMI monitor, press Fn+Tab to get the deck back. The
+stream keeps the monitor, its sound, and any USB or Bluetooth keyboard and
+mouse, which still go to the host. The LCD and the built-in keyboard return to
+the desk, so the launcher, CodeDeck, the terminal and settings work as usual.
+Open Moonlight again to find **Return to stream** and **End stream**; Esc
+leaves that page with the stream still playing. Ctrl+Alt+Shift+Q on an
+external keyboard also ends it. The key is offered only when the desk started
+the stream or was running when it started, and only while the monitor shows
+it.
+
+A stream in the background holds off the idle auto-lock and sleep timers the
+same way. Locking or sleeping the deck by hand stops the video and clears the
+monitor for the lock screen; unlocking reconnects to the running app, still
+in the background. If the monitor stays disconnected for 30 seconds, the
+background stream ends and the host app keeps running.
 
 Under **Settings → Security → Disk passphrase**, enter the current passphrase, then type the
 new passphrase twice. Use at least eight printable ASCII characters. Spaces count.
@@ -113,7 +129,8 @@ ratio, then resolution and proximity to 60 Hz. Settings cycles through Auto
 and the feasible resolutions. If a monitor does not answer DDC, Auto tries
 1080p60 first and Settings offers the fixed fallback list. Moonlight uses the same HDMI timing as the desk. It fits the video to the full monitor, preserving the stream aspect ratio.
 
-The unlocked HDMI screen shows the local time, date and "No stream". Locking
+The unlocked HDMI screen shows the local time, date and "No stream", unless a
+background stream has the monitor. Locking
 replaces it with the passcode or unlock prompt. Both screens draw at the selected
 HDMI resolution with the same centered layout and mint palette as the LCD.
 
