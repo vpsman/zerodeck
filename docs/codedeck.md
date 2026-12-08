@@ -14,14 +14,32 @@ Press D on the desk launcher or run `codedeck` to open the app.
 | Add environment | Enter a name and one or more SSH destinations separated by spaces. Tab switches fields. |
 | Projects | Enter selects a project or **No Project**. P opens the project form. A lists archived threads. |
 | Create project | Enter a title and an existing absolute folder path on the selected machine. Tab switches fields. |
-| New thread | Type a first message and press Enter. Tab to Project, Environment or Thread settings and press Enter to open the list. Choose No Project for a scratch thread on any environment. Selecting a project shows the environments that have it. CodeDeck remembers the destination after launch. |
+| New thread | Type a first message and press Enter. Tab, or Up from the message, reaches the Project, Environment, Model and Settings rows; Up and Down move between them. Left and Right change a row in place, and Enter opens its list. From the message, Ctrl+P, Ctrl+E, Ctrl+M and Ctrl+T open the same lists. Choose No Project for a scratch thread on any environment. A project on several environments asks which one; a project on one does not. CodeDeck remembers the destination after launch. |
+| Lists | The first nine rows are numbered: press the number to pick a row. Up/Down and Enter also work. Esc goes back. |
+| Model list | S stars or unstars a model. D makes it the default, or clears the default. Shift+Up/Down reorders the starred models. |
 | Archived threads | Select a thread and press Enter to restore it. |
-| Thread | Type a message and press Enter to send. Fn arrows scroll a line, PgUp/PgDn scroll a page and End follows new text. Ctrl+K stops the run. Ctrl+A archives the thread. Tab opens thread actions, including Thread settings. |
-| Approval | Y accepts, A accepts for the session, D declines. N starts a new thread. Up/Down scroll the request. Esc dismisses it. Reopen the thread to see it again. |
+| Thread | Type a message and press Enter to send. Fn arrows scroll a line, PgUp/PgDn scroll a page and End follows new text. Ctrl+K stops the run. Ctrl+A archives the thread. Tab opens thread actions, including Thread settings. A bar marks your messages, a dot starts each reply (lit while it arrives), `$` a command and `~` a file change. |
+| Approval | Y accepts, A accepts for the session, D declines. N starts a new thread. Up/Down scroll the request a line, and can be held; Space or PgDn and PgUp scroll a page, Home and End jump. Esc dismisses it. Reopen the thread to see it again. |
+
+An approval shows everything it asks for: the provider's prompt, the whole
+command (or the file and its diff, or the tool and its arguments) and the
+provider's reason. When it is longer than the screen, the corner shows which
+lines are visible, such as `1-7 of 23`, and a scrollbar runs down the right
+edge. Y, A and D work at any point.
 
 F/Z/X/C act as Up/Left/Down/Right in lists and approvals. They type letters in
 text fields and the thread composer. Esc goes back one screen. Brightness,
 volume, mute and the desk's dim and blank timeouts work inside CodeDeck.
+
+Starred models lead the model list in your order. A new thread starts with
+the model D chose, when its environment offers it. Otherwise it starts with
+the first starred model the environment offers, and with the server's default
+only when it offers none of them. D stars the model if needed and leaves the
+order alone; starring another model never moves the default off the one D
+chose. D on that model clears the choice, and so does removing its star. The
+list marks the model new threads will use as Default. The Model row names it,
+and Left and Right step through the starred ones. Stars, their order and the default are saved with the other
+preferences in `/data/codedeck/preferences.json` and apply to every environment.
 
 Thread settings include the model, its provider-specific options, permissions and interaction mode. For a Git project, open Workspace and branch to select a checkout, switch branches, or create a worktree from a base branch. New threads start in Auto permissions. Settings in an existing thread apply on the server when selected.
 

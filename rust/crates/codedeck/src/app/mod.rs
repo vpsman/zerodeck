@@ -3,7 +3,7 @@ mod inbox;
 mod settings;
 use settings::{Menu, Settings};
 mod voice;
-use inbox::{FILTERS, Preferences, group, utc};
+use inbox::{FILTERS, Favourite, Preferences, group, utc};
 mod fixtures;
 mod runtime;
 pub use fixtures::screenshots;
@@ -95,6 +95,12 @@ struct App {
     pending: Option<(u64, Action)>,
     dismissed: Vec<String>,
     approval_offset: usize,
+    /// How many lines of a request fit on screen, for paging through it.
+    approval_page: usize,
+    /// Each environment's models, as last fetched.
+    configs: std::collections::BTreeMap<usize, Value>,
+    /// A model list on its way, fetched without holding up the keyboard.
+    config_call: Option<(usize, u64)>,
     top: Option<usize>,
     tail: usize,
     status: String,
@@ -103,6 +109,8 @@ struct App {
 impl App {
     fn start_links(&mut self, wake: &Waker) -> io::Result<()> {
         self.others.clear();
+        self.configs.clear();
+        self.config_call = None;
         self.active = 0;
         self.link = None;
         self.shell = Shell::default();
@@ -178,6 +186,9 @@ impl App {
         self.screen = s;
         self.selected = 0;
         self.notice.clear();
+        if s == Screen::FirstMessage {
+            self.fetch_models();
+        }
     }
     fn unsubscribe_thread(&mut self) {
         if let Some(link) = &mut self.link
@@ -241,6 +252,16 @@ impl App {
             }
             Event::SubscriptionFailed { error, .. } => self.notice = error.to_string(),
             Event::Reply { call, result }
+                if self
+                    .config_call
+                    .is_some_and(|(host, id)| id == call && host == self.active) =>
+            {
+                self.config_call = None;
+                if let Ok(config) = result {
+                    self.configs.insert(self.active, config);
+                }
+            }
+            Event::Reply { call, result }
                 if self.pending.as_ref().is_some_and(|(id, _)| *id == call) =>
             {
                 let (_, action) = self.pending.take().unwrap();
@@ -293,7 +314,16 @@ impl App {
                             self.call((commands::LAUNCH_THREAD, payload), Action::Launch(id));
                         }
                         Action::Model => {
-                            if let Some(model) = commands::model(&value) {
+                            self.configs.insert(self.active, value.clone());
+                            if !self.settings.model.is_null()
+                                && !Self::offered(&value, &self.settings.model)
+                            {
+                                if self.scratch {
+                                    self.project.clear();
+                                }
+                                self.notice =
+                                    format!("{} is not on this environment", self.model_label());
+                            } else if let Some(model) = commands::model(&value) {
                                 let (id, (method, mut payload)) = commands::launch_thread(
                                     &self.project,
                                     &self.draft,
@@ -302,6 +332,8 @@ impl App {
                                 );
                                 if !self.settings.model.is_null() {
                                     payload["modelSelection"] = self.settings.model.clone();
+                                } else if let Some(model) = self.default_model(&value) {
+                                    payload["modelSelection"] = model;
                                 }
                                 payload["workspaceStrategy"] = self.settings.workspace.clone();
                                 payload["runtimeMode"] = self.settings.runtime.clone().into();
@@ -428,6 +460,16 @@ impl App {
         }
         Ok(())
     }
+    /// Open the list behind a row of the new-thread screen.
+    fn open_row(&mut self, row: usize) {
+        self.focus = row;
+        match row {
+            1 => self.project_menu(),
+            2 => self.environment_menu(),
+            3 => self.model_menu(),
+            _ => self.open_settings(),
+        }
+    }
     fn edit_draft(&mut self, k: Key) {
         let pos = self.draft.len() - self.cursor_tail;
         let prev = self.draft[..pos]
@@ -451,7 +493,7 @@ impl App {
         }
         if self.menu.is_some() {
             if self.pending.is_none() {
-                self.menu_key(k.menu_arrow());
+                self.menu_key(k.menu_arrow(), press.mods.shift);
             }
             return Ok(true);
         }
@@ -511,6 +553,12 @@ impl App {
                 }
                 Key::Up => self.approval_offset = self.approval_offset.saturating_sub(1),
                 Key::Down => self.approval_offset += 1,
+                Key::PageUp => {
+                    self.approval_offset = self.approval_offset.saturating_sub(self.approval_page)
+                }
+                Key::PageDown | Key::Text(' ') => self.approval_offset += self.approval_page,
+                Key::Home => self.approval_offset = 0,
+                Key::End => self.approval_offset = usize::MAX / 2,
                 Key::Text(c) => {
                     if let Some(d) = Decision::parse(&match c.to_ascii_lowercase() {
                         'a' => "session".into(),
@@ -687,17 +735,32 @@ impl App {
                     self.enter(Screen::FirstMessage);
                 }
             }
-            Screen::FirstMessage if k == Key::Tab => self.focus = (self.focus + 1) % 4,
-            Screen::FirstMessage
-                if self.focus > 0 && matches!(k, Key::Enter | Key::Right | Key::Left) =>
-            {
-                match self.focus {
-                    1 => self.project_menu(),
-                    2 => self.environment_menu(),
-                    _ => self.open_settings(),
-                }
+            Screen::FirstMessage if k == Key::Tab => {
+                self.focus = (self.focus + if press.mods.shift { 4 } else { 1 }) % 5
             }
-            Screen::FirstMessage if self.focus > 0 && k != Key::Enter => {}
+            // The rows sit above the message: Up reaches them, Down returns.
+            Screen::FirstMessage if self.focus == 0 && k == Key::Up => self.focus = 4,
+            Screen::FirstMessage if self.focus > 0 && k == Key::Up => {
+                self.focus = (self.focus - 1).max(1)
+            }
+            Screen::FirstMessage if self.focus > 0 && k == Key::Down => {
+                self.focus = (self.focus + 1) % 5
+            }
+            Screen::FirstMessage if self.focus > 0 && matches!(k, Key::Right | Key::Left) => {
+                self.cycle(k == Key::Right)
+            }
+            Screen::FirstMessage if self.focus > 0 && k == Key::Enter => self.open_row(self.focus),
+            Screen::FirstMessage if self.focus > 0 => {}
+            Screen::FirstMessage
+                if press.mods.ctrl && matches!(k, Key::Text('p' | 'e' | 'm' | 't')) =>
+            {
+                self.open_row(match k {
+                    Key::Text('p') => 1,
+                    Key::Text('e') => 2,
+                    Key::Text('m') => 3,
+                    _ => 4,
+                })
+            }
             Screen::FirstMessage if k == Key::Enter && !self.draft.trim().is_empty() => {
                 self.scratch = self.project.is_empty();
                 if self.scratch {

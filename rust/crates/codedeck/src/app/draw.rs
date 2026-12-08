@@ -20,6 +20,10 @@ fn wrap(text: &str, width: i32) -> Vec<String> {
                 if used + n > width {
                     out.push(std::mem::take(&mut line));
                     used = 0;
+                    // The space a line broke at does not start the next one.
+                    if c == ' ' {
+                        continue;
+                    }
                 }
                 line.push(c);
                 used += n;
@@ -62,6 +66,14 @@ fn field_cursor(c: &mut Canvas<'_, Frame>, y: i32, text: &str, active: bool, cur
     if active {
         c.box_at(14 + width, y + 6, 2, 12, 0, P.accent);
     }
+}
+/// What the thread view draws in its gutter beside a transcript entry.
+#[derive(Clone, Copy)]
+enum Mark {
+    You,
+    /// Lit while the reply is still arriving.
+    Agent(bool),
+    Text(&'static str),
 }
 const STATUS: [&str; 5] = ["!", "▶", "✓", "z", "◆"];
 const STATUS_PIXELS: [[u8; 7]; 5] = [
@@ -133,6 +145,8 @@ pub(super) fn filter_chips(c: &mut Canvas<'_, Frame>, selected: usize, counts: [
     x
 }
 
+/// Menu rows a digit key picks.
+const NUMBERS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 type Row = (String, String, &'static str);
 fn list(c: &mut Canvas<'_, Frame>, rows: &[Row], selected: usize, height: i32, empty: &str) {
     list_from(c, rows, selected, height, empty, 0);
@@ -213,11 +227,21 @@ impl App {
             c.text(8, height + i as i32 * 16, line, P.accent, false);
         }
         if let Some(menu) = &self.menu {
-            c.text(10, 4, &clip(&menu.title, 300), P.ink, true);
+            if menu.models {
+                // The list's own keys take the place of its title.
+                let keys = "S  Star      D  Default      Shift+Up/Down  Move";
+                c.text(10, 5, keys, P.muted, false);
+            } else {
+                c.text(10, 4, &clip(&menu.title, 300), P.ink, true);
+            }
             let rows = menu
                 .rows
                 .iter()
-                .map(|r| (r.label.clone(), r.detail.clone(), ">"))
+                .enumerate()
+                .map(|(i, r)| {
+                    let number = NUMBERS.get(i).copied().unwrap_or(">");
+                    (r.label.clone(), r.detail.clone(), number)
+                })
                 .collect::<Vec<_>>();
             list_from(&mut c, &rows, menu.index, height - 24, "No choices", 24);
             return;
@@ -357,10 +381,16 @@ impl App {
                     .shell
                     .project(&self.project)
                     .map_or("No Project", |p| p.title.as_str());
-                for (i, label) in [
-                    format!("Project    {project}"),
-                    format!("Environment    {env}"),
-                    String::from("Thread settings"),
+                let model = self.model_label();
+                let modes = format!(
+                    "{}  /  {}",
+                    self.settings.runtime, self.settings.interaction
+                );
+                for (i, (label, value)) in [
+                    ("Project", project),
+                    ("Environment", env),
+                    ("Model", model.as_str()),
+                    ("Settings", modes.as_str()),
                 ]
                 .iter()
                 .enumerate()
@@ -368,81 +398,95 @@ impl App {
                     let y = 2 + i as i32 * 23;
                     let active = self.focus == i + 1;
                     c.box_at(6, y, 308, 21, 4, if active { P.accent } else { P.panel });
-                    c.text(
-                        12,
-                        y + 2,
-                        &clip(label, 275),
-                        if active { P.focus_ink } else { P.ink },
-                        false,
-                    );
-                    c.text(
-                        295,
-                        y + 2,
-                        ">",
-                        if active { P.focus_ink } else { P.muted },
-                        false,
-                    );
+                    let ink = if active { P.focus_ink } else { P.ink };
+                    let muted = if active { P.focus_detail } else { P.muted };
+                    c.text(12, y + 2, label, muted, false);
+                    c.text(106, y + 2, &clip(value, 176), ink, false);
+                    // Left and Right change the first three rows in place.
+                    let hint = if active && i < 3 { "<  >" } else { ">" };
+                    c.text(305 - body_width(hint), y + 2, hint, muted, false);
                 }
-                c.text(
-                    10,
-                    75,
-                    "First message   /   Tab for options",
-                    P.muted,
-                    false,
-                );
-                field_cursor(&mut c, 94, &self.draft, self.focus == 0, self.cursor_tail);
+                field_cursor(&mut c, 96, &self.draft, self.focus == 0, self.cursor_tail);
+                if self.draft.is_empty() && self.recording.is_none() {
+                    c.text(21, 100, "First message", P.muted, false);
+                }
+                // The keys stay in view once there is text in the field. A
+                // long status takes the space instead.
+                if status_lines < 2 {
+                    let hint = if self.focus == 0 {
+                        "Hold Fn+Enter to talk   /   Tab for options"
+                    } else {
+                        "Left/Right change   /   Enter lists"
+                    };
+                    c.text(12, 126, hint, P.muted, false);
+                }
             }
             Screen::Thread => {
                 if let Some((r, item)) = self.approval() {
                     let label = format!("Approve {}", r.kind);
-                    let detail = item.and_then(|i| {
-                        i.input
-                            .as_ref()
-                            .or(i.file_name.as_ref())
-                            .or(i.prompt.as_ref())
-                            .or(i.text.as_ref())
-                            .or(i.title.as_ref())
-                    });
-                    let lines = wrap(
-                        detail.map_or("Awaiting request details", String::as_str),
-                        294,
-                    );
+                    let detail = item
+                        .map(|i| self.thread.request_detail(i))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Awaiting request details".into());
+                    // The right edge is the scrollbar's.
+                    let lines = wrap(&detail.replace('\t', "    "), 292);
                     c.panel(4, 3, 312, (height - 7) as u32, false);
-                    c.text(12, 8, &ui::fit(&label, 295, true), P.accent, true);
-                    let count = ((height - 60) / 16) as usize;
+                    let count = ((height - 56) / 16) as usize;
+                    self.approval_page = count.saturating_sub(1).max(1);
                     self.approval_offset =
                         self.approval_offset.min(lines.len().saturating_sub(count));
+                    // Say how much of a long request is on screen, so none of
+                    // it is approved unread.
+                    let position = if lines.len() > count {
+                        format!(
+                            "{}-{} of {}",
+                            self.approval_offset + 1,
+                            self.approval_offset + count,
+                            lines.len()
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let room = 296 - body_width(&position) - 8;
+                    c.text(12, 8, &ui::fit(&label, room, true), P.accent, true);
+                    c.text(308 - body_width(&position), 10, &position, P.muted, false);
                     for (i, line) in lines
                         .iter()
                         .skip(self.approval_offset)
                         .take(count)
                         .enumerate()
                     {
-                        c.text(12, 34 + i as i32 * 16, line, P.ink, false)
+                        c.text(12, 32 + i as i32 * 16, line, P.ink, false)
+                    }
+                    if lines.len() > count {
+                        let track = count as i32 * 16;
+                        let thumb = (track * count as i32 / lines.len() as i32).max(8);
+                        let travel = (lines.len() - count) as i32;
+                        let top = (track - thumb) * self.approval_offset as i32 / travel;
+                        c.box_at(309, 32, 3, track as u32, 1, P.track);
+                        c.box_at(309, 32 + top, 3, thumb as u32, 1, P.accent);
                     }
                     c.text(
                         12,
-                        height - 25,
+                        height - 23,
                         "Y  Accept       A  Session       D  Decline",
                         P.accent,
                         false,
                     );
                     return;
                 }
+                // A narrow gutter marks who is speaking, leaving the width
+                // of the screen for the text.
                 let mut lines = Vec::new();
                 for i in &self.thread.items {
-                    let (tag, text) = match i.kind.as_str() {
-                        "user_message" => ("You", i.text.clone().unwrap_or_default()),
+                    let (mark, text) = match i.kind.as_str() {
+                        "user_message" => (Mark::You, i.text.clone().unwrap_or_default()),
                         "assistant_message" => (
-                            if i.streaming == Some(true) {
-                                "Agent *"
-                            } else {
-                                "Agent"
-                            },
+                            Mark::Agent(i.streaming == Some(true)),
                             i.text.clone().unwrap_or_default(),
                         ),
                         "command_execution" => (
-                            "$",
+                            Mark::Text("$"),
                             format!(
                                 "{}{}",
                                 i.input
@@ -454,7 +498,7 @@ impl App {
                             ),
                         ),
                         "file_change" => (
-                            "File",
+                            Mark::Text("~"),
                             format!(
                                 "{}  +{} -{}",
                                 i.file_name
@@ -467,21 +511,30 @@ impl App {
                         ),
                         _ => continue,
                     };
-                    for (n, s) in wrap(&text, 249).into_iter().enumerate() {
-                        lines.push((if n == 0 { tag } else { "" }, s))
+                    for (n, s) in wrap(&text, 300).into_iter().enumerate() {
+                        lines.push((mark, n == 0, s))
                     }
                 }
                 let count = ((height - 25) / 16) as usize;
                 self.tail = lines.len().saturating_sub(count);
-                for (i, (label, line)) in lines
+                for (i, (mark, first, line)) in lines
                     .iter()
                     .skip(self.top.unwrap_or(self.tail).min(self.tail))
                     .take(count)
                     .enumerate()
                 {
                     let y = 2 + i as i32 * 16;
-                    c.text(7, y, label, P.accent, false);
-                    c.text(60, y, line, P.ink, false);
+                    match mark {
+                        // Your own messages carry a bar down their side.
+                        Mark::You => c.box_at(5, y + 1, 3, 16, 0, P.accent),
+                        Mark::Agent(streaming) if *first => {
+                            let dot = if *streaming { P.accent } else { P.secondary };
+                            c.box_at(4, y + 7, 5, 5, 2, dot)
+                        }
+                        Mark::Text(s) if *first => c.text(4, y, s, P.accent, false),
+                        _ => {}
+                    }
+                    c.text(16, y, line, P.ink, false);
                 }
                 if lines.is_empty() {
                     c.text(

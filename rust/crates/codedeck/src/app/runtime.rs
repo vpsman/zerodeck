@@ -174,10 +174,15 @@ pub fn run(store: Store) -> io::Result<()> {
                         continue;
                     }
                 }
+                // A held key must not answer a request, but may scroll it.
+                let scrolls = matches!(
+                    press.key.menu_arrow(),
+                    Key::Up | Key::Down | Key::PageUp | Key::PageDown
+                );
                 if repeat
                     && (swallowed == Some(press.key)
                         || matches!(press.key, Key::Enter | Key::Mute | Key::Escape)
-                        || app.approval().is_some())
+                        || (app.approval().is_some() && !scrolls))
                 {
                     continue;
                 }

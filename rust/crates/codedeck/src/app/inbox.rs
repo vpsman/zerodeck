@@ -2,12 +2,26 @@ use super::*;
 use codedeck::model::ThreadSummary;
 use serde::{Deserialize, Serialize};
 
+/// A starred model. `name` is what the server called it when it was starred,
+/// for showing it before an environment has sent its model list.
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Favourite {
+    pub instance: String,
+    pub model: String,
+    pub name: String,
+}
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     pub filter: usize,
     pub environment: String,
     pub project: String,
+    /// Starred models in the user's order.
+    pub models: Vec<Favourite>,
+    /// The starred model new threads use where the environment offers it,
+    /// set by D in the model list. Without it they use the first starred.
+    pub default_model: Option<Favourite>,
 }
 pub(super) const FILTERS: [&str; 5] = ["Needs you", "Working", "Done", "Snoozed", "Settled"];
 

@@ -117,6 +117,33 @@ pub fn screenshots(dir: &Path) -> io::Result<()> {
     app.environment_menu();
     save(&mut app, "new-environment")?;
     app.menu = None;
+    let providers = json!({"providers":[
+        {"instanceId":"alpha","displayName":"Alpha","enabled":true,"installed":true,"models":[
+            {"slug":"small","name":"Alpha Small","isDefault":true},
+            {"slug":"large","name":"Alpha Large"}]},
+        {"instanceId":"beta","displayName":"Beta","enabled":true,"installed":true,"models":[
+            {"slug":"coder","name":"Beta Coder"}]}]});
+    app.configs.insert(app.active, providers);
+    for (instance, model, name) in [
+        ("beta", "coder", "Beta Coder"),
+        ("alpha", "large", "Alpha Large"),
+    ] {
+        app.prefs.models.push(Favourite {
+            instance: instance.into(),
+            model: model.into(),
+            name: name.into(),
+        });
+    }
+    app.prefs.default_model = app.prefs.models.first().cloned();
+    app.focus = 3;
+    save(&mut app, "new-model")?;
+    app.model_menu();
+    app.menu_key(Key::Down, false);
+    save(&mut app, "models")?;
+    app.menu_key(Key::Enter, false);
+    assert_eq!(app.settings.model["model"], "large");
+    app.settings = Settings::default();
+    app.focus = 1;
     app.project.clear();
     save(&mut app, "new-no-project")?;
     app.focus = 0;
@@ -157,8 +184,15 @@ pub fn screenshots(dir: &Path) -> io::Result<()> {
     app.top = Some(0);
     save(&mut app, "scrollback")?;
     app.thread.apply(&json!({"kind":"event","event":{"type":"runtime-request.updated","payload":{"id":"q","status":"pending","kind":"command"}}}));
-    app.thread.apply(&json!({"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"req","type":"approval_request","requestId":"q","input":"cargo test --workspace"}}}));
-    save(&mut app, "approval")
+    app.thread.apply(&json!({"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"req","type":"approval_request","requestId":"q","prompt":"cargo test --workspace"}}}));
+    save(&mut app, "approval")?;
+    // The provider names only the action. The command is on the row it ran from.
+    app.thread.apply(&json!({"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"run","type":"command_execution","ordinal":6,"title":"Ran command","nativeItemRef":{"nativeId":"call"},
+        "input":"set -eu\nfor crate in linux-display ui input terminal; do\n  cargo test -p \"$crate\" --release -- --test-threads 1\ndone\ncargo clippy --workspace --all-targets -- -D warnings\ncargo fmt --check"}}}));
+    app.thread.apply(&json!({"kind":"event","event":{"type":"turn-item.updated","payload":{"id":"req","type":"approval_request","ordinal":7,"requestId":"q","prompt":"Ran command","reason":"Runs outside the sandbox","nativeItemRef":{"nativeId":"call"}}}}));
+    save(&mut app, "approval-long")?;
+    app.approval_offset = usize::MAX / 2;
+    save(&mut app, "approval-end")
 }
 #[test]
 fn screenshot_fixtures() {
