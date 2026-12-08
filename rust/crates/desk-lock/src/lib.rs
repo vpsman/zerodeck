@@ -3,6 +3,10 @@ mod monitor;
 use monitor::Scene;
 mod sleep;
 pub const FOREGROUND_SOCKET: &str = "/run/zerodeck-desk.foreground";
+/// Where a stream that plays on the monitor in the background takes orders:
+/// `f` return to the deck's screen, `q` end, `s` and `r` around a lock. It
+/// answers each with a byte once it has done as told.
+pub const STREAM_CONTROL: &str = "/run/zerodeck-stream.control";
 pub use hdmi::resolutions;
 pub mod pin;
 use input::{Key, Keyboard, LockKeyboards, Press};
@@ -10,7 +14,7 @@ use linux_display::{Frame, Lcd};
 use std::{
     fs::{self, File},
     io,
-    os::fd::AsRawFd,
+    os::{fd::AsRawFd, unix::net::UnixStream},
     path::Path,
     time::{Duration, Instant},
 };
@@ -340,6 +344,12 @@ pub struct Idle {
 }
 impl Idle {
     pub fn update(&mut self, settings: &Settings) {
+        // The monitor is the stream's. Taking it now would leave the stream
+        // nowhere to come back to after a lock.
+        if device::background_stream() {
+            self.display = Display::default();
+            return;
+        }
         let minute = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -381,6 +391,70 @@ pub trait HdmiClient {
     fn resume(&mut self, active_mode: Option<(u16, u16, u32)>) -> io::Result<()>;
 }
 
+/// Tell the background stream to do `command` and wait for its answer.
+pub fn stream_command(command: u8, wait: Duration) -> io::Result<UnixStream> {
+    let mut stream = UnixStream::connect(STREAM_CONTROL)?;
+    exchange(&mut stream, command, wait)?;
+    Ok(stream)
+}
+fn exchange(stream: &mut UnixStream, command: u8, wait: Duration) -> io::Result<()> {
+    use std::io::{Read, Write};
+    stream.set_read_timeout(Some(wait))?;
+    stream.write_all(&[command])?;
+    stream.read_exact(&mut [0])
+}
+
+/// The background stream, as the lock screen sees it. It has the monitor and
+/// the external keyboards, and the lock needs both.
+struct Backgrounded(UnixStream);
+impl Backgrounded {
+    /// A stream that will not let go must not stay on screen over a lock.
+    fn end(&self) {
+        let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                self.0.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut peer).cast(),
+                &mut len,
+            )
+        } < 0
+            || peer.pid <= 0
+        {
+            return;
+        }
+        for (signal, wait) in [(libc::SIGTERM, 3000), (libc::SIGKILL, 1000)] {
+            unsafe { libc::kill(peer.pid, signal) };
+            let mut closed = libc::pollfd {
+                fd: self.0.as_raw_fd(),
+                events: libc::POLLRDHUP,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut closed, 1, wait) } > 0 {
+                return;
+            }
+        }
+    }
+}
+impl HdmiClient for Backgrounded {
+    fn suspend(&mut self) -> io::Result<()> {
+        if let Err(e) = exchange(&mut self.0, b's', Duration::from_secs(10)) {
+            eprintln!("background stream: {e}");
+            self.end();
+        }
+        Ok(())
+    }
+    // The stream reports its own failures. Unlocking does not wait on them.
+    fn resume(&mut self, _: Option<(u16, u16, u32)>) -> io::Result<()> {
+        if let Err(e) = exchange(&mut self.0, b'r', Duration::from_secs(3)) {
+            eprintln!("background stream: {e}");
+        }
+        Ok(())
+    }
+}
+
 // Both foreground applications enter this loop with the existing keyboard
 // grab and LCD mapping. No other UI handler or VT transition runs inside it.
 pub fn run(
@@ -390,9 +464,17 @@ pub fn run(
     settings: &Settings,
     mut sleep_requested: bool,
     mut last: Instant,
-    mut client: Option<&mut dyn HdmiClient>,
+    client: Option<&mut dyn HdmiClient>,
 ) -> io::Result<bool> {
     fs::write(MARKER, b"")?;
+    let mut background;
+    let mut client: Option<&mut dyn HdmiClient> = match client {
+        Some(client) => Some(client),
+        None => {
+            background = UnixStream::connect(STREAM_CONTROL).ok().map(Backgrounded);
+            background.as_mut().map(|b| b as &mut dyn HdmiClient)
+        }
+    };
     if let Some(c) = client.as_mut() {
         c.suspend()?;
     }

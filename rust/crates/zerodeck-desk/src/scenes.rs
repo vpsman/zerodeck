@@ -108,6 +108,7 @@ pub const NAMES: &[&str] = &[
     "moon-apps",
     "moon-running",
     "moon-start",
+    "moon-background",
     "moon-error",
     "launcher",
     "launcher-focused",

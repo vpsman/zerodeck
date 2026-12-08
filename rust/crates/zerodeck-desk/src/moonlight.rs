@@ -66,6 +66,8 @@ enum Page {
     Apps,
     Running,
     Starting,
+    /// A stream plays on the monitor while the desk has the deck.
+    Background,
     Error,
 }
 
@@ -86,6 +88,8 @@ pub struct Picker {
     probes: Option<Receiver<(usize, String)>>,
     lookup: Option<Receiver<AppList>>,
     job: Option<(Child, Receiver<String>)>,
+    /// Whether `job` is a stream.
+    stream: bool,
     start: Option<(Instant, Option<String>)>,
 }
 
@@ -95,10 +99,15 @@ impl Picker {
         self.page = Page::Error;
     }
     pub fn refresh(&mut self) {
-        self.page = Page::Hosts;
         self.lookup = None;
         self.original = None;
         self.check = None;
+        if ui::device::background_stream() {
+            self.page = Page::Background;
+            self.selected = 0;
+            return;
+        }
+        self.page = Page::Hosts;
         self.updated = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
         self.list = Some(rx);
@@ -202,10 +211,35 @@ impl Picker {
                     let _ = tx.send(message(&last));
                 });
                 self.job = Some((child, rx));
+                self.stream = command == "stream";
             }
         }
     }
+    /// Tell the background stream to come back to the deck (`f`) or end (`q`).
+    fn order(&mut self, order: u8) {
+        match desk_lock::stream_command(order, Duration::from_secs(3)) {
+            // It asks the desk for the screen next.
+            Ok(_) if order == b'f' => self.page = Page::Starting,
+            Err(_) if ui::device::background_stream() => {
+                self.fail("The stream did not answer".into())
+            }
+            _ => self.refresh(),
+        }
+    }
     pub fn poll(&mut self) -> bool {
+        if matches!(self.page, Page::Starting | Page::Background) {
+            let background = ui::device::background_stream();
+            if self.page == Page::Starting && background {
+                self.page = Page::Background;
+                self.selected = 0;
+                return true;
+            }
+            // A stream this desk started says why it ended, below.
+            if self.page == Page::Background && !background && self.job.is_none() {
+                self.refresh();
+                return true;
+            }
+        }
         if let Some(result) = self.check.as_ref().and_then(|r| r.try_recv().ok()) {
             self.check = None;
             self.checked_address(result);
@@ -267,7 +301,7 @@ impl Picker {
                     let (_, rx) = self.job.take().unwrap();
                     if !status.success() {
                         let e = rx.try_recv().unwrap_or_default();
-                        self.fail(if self.page == Page::Starting {
+                        self.fail(if self.stream {
                             format!("Stream ended: {e}")
                         } else {
                             e
@@ -290,6 +324,17 @@ impl Picker {
         changed
     }
     pub fn key(&mut self, key: Key) -> bool {
+        if self.page == Page::Background {
+            match key.menu_arrow() {
+                // The stream plays on. Moonlight comes back to this page.
+                Key::Escape => return true,
+                Key::Up => self.selected = 0,
+                Key::Down => self.selected = 1,
+                Key::Enter => self.order(if self.selected == 0 { b'f' } else { b'q' }),
+                _ => {}
+            }
+            return false;
+        }
         if key == Key::Escape {
             if self.page == Page::Hosts {
                 return true;
@@ -444,6 +489,14 @@ impl Picker {
                 c.context("Starting stream");
                 c.text(15, 60, "Ctrl+Alt+Shift+Q to close", c.1.ink, true);
                 c.text(15, 91, "Or hold Esc for 1 second", c.1.muted, false);
+                c.text(
+                    15,
+                    119,
+                    "On HDMI, Fn+Tab keeps it playing",
+                    c.1.muted,
+                    false,
+                );
+                c.text(15, 137, "and returns here", c.1.muted, false);
                 return;
             }
             Page::KeepAddress => {
@@ -465,6 +518,7 @@ impl Picker {
             Page::Hosts => "Moonlight hosts",
             Page::Apps => "Choose an app",
             Page::Running => "App running",
+            Page::Background => "Streaming on HDMI",
         };
         c.context(caption);
         let labels: Vec<String> = match self.page {
@@ -493,6 +547,7 @@ impl Picker {
                 .chain(Some("Codec   H.264".into()))
                 .collect(),
             Page::Apps => self.apps.clone(),
+            Page::Background => vec!["Return to stream".into(), "End stream".into()],
             _ => vec!["Resume".into(), "Quit app".into()],
         };
         let first = self.selected.saturating_sub(3);
@@ -515,6 +570,8 @@ impl Picker {
                 "A Add  E Edit  Del Forget  S Settings"
             } else if self.page == Page::Settings {
                 "Left / Right  Change    Esc  Back"
+            } else if self.page == Page::Background {
+                "Enter  Select    Esc  Back"
             } else {
                 "Enter  Select    Esc  Hosts"
             },
@@ -554,6 +611,7 @@ impl Picker {
             "apps" => Page::Apps,
             "running" => Page::Running,
             "start" => Page::Starting,
+            "background" => Page::Background,
             _ => Page::Error,
         };
     }
@@ -596,5 +654,19 @@ mod tests {
             assert!(picker.original.is_none());
             assert_eq!(picker.hosts[0].0, "192.0.2.1");
         }
+    }
+
+    #[test]
+    fn leaving_a_background_stream_does_not_end_it() {
+        let mut picker = Picker::default();
+        picker.page = Page::Background;
+        let stream = Command::new("sleep").arg("60").spawn().unwrap();
+        picker.job = Some((stream, mpsc::channel().1));
+        picker.key(Key::Down);
+        assert_eq!(picker.selected, 1);
+        assert!(picker.key(Key::Escape));
+        let (child, _) = picker.job.as_mut().unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(picker.page == Page::Background);
     }
 }
